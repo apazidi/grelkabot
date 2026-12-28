@@ -1,65 +1,36 @@
-from datetime import datetime
-from typing import List, Optional
-
-from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, ForeignKey, Boolean
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker, relationship
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import sessionmaker, selectinload
+from sqlalchemy import select, func
+import random
+from datetime import datetime, timedelta
+import logging
 
-Base = declarative_base()
+from config import DATABASE_URL
+from models import Base, User, Story, Feedback
 
-class User(Base):
-    __tablename__ = 'users'
-    
-    id = Column(Integer, primary_key=True)
-    user_id = Column(Integer, unique=True)
-    first_name = Column(String(100))
-    username = Column(String(100), nullable=True)
-    chat_id = Column(Integer)
-    last_active = Column(DateTime, default=datetime.utcnow)
-    
-    stories = relationship("Story", back_populates="author")
-    feedback_given = relationship("Feedback", back_populates="responder")
+# Enable logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
-class Story(Base):
-    __tablename__ = 'stories'
-    
-    id = Column(Integer, primary_key=True)
-    user_id = Column(Integer, ForeignKey('users.user_id'))
-    story_text = Column(Text)
-    timestamp = Column(DateTime, default=datetime.utcnow)
-    feedback_sent = Column(Boolean, default=False)
-    
-    author = relationship("User", back_populates="stories")
-    feedback = relationship("Feedback", back_populates="story")
+# Create async engine
+engine = create_async_engine(DATABASE_URL, echo=True)
+async_session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-class Feedback(Base):
-    __tablename__ = 'feedback'
-    
-    id = Column(Integer, primary_key=True)
-    story_id = Column(Integer, ForeignKey('stories.id'))
-    responder_id = Column(Integer, ForeignKey('users.user_id'))
-    feedback_text = Column(Text)
-    timestamp = Column(DateTime, default=datetime.utcnow)
-    
-    story = relationship("Story", back_populates="feedback")
-    responder = relationship("User", back_populates="feedback_given")
-
-class Database:
-    def __init__(self):
-        self.engine = create_async_engine('sqlite+aiosqlite:///story_bot.db', echo=True)
-        self.async_session = sessionmaker(
-            self.engine, class_=AsyncSession, expire_on_commit=False
-        )
-        
-    async def init_db(self):
-        async with self.engine.begin() as conn:
+async def init_db():
+    try:
+        async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
-    
-    async def add_user(self, user_id: int, first_name: str, username: Optional[str], chat_id: int) -> None:
-        async with self.async_session() as session:
-            user = await session.query(User).filter(User.user_id == user_id).first()
+        logger.info("Database initialized successfully")
+    except Exception as e:
+        logger.error(f"Error initializing database: {e}")
+        raise
+
+async def get_or_create_user(user_id: int, first_name: str, username: str, chat_id: int) -> User:
+    try:
+        async with async_session() as session:
+            result = await session.execute(select(User).where(User.user_id == user_id))
+            user = result.scalar_one_or_none()
+            
             if not user:
                 user = User(
                     user_id=user_id,
@@ -69,39 +40,190 @@ class Database:
                 )
                 session.add(user)
                 await session.commit()
-    
-    async def add_story(self, user_id: int, story_text: str) -> int:
-        async with self.async_session() as session:
-            story = Story(
-                user_id=user_id,
-                story_text=story_text
-            )
+                logger.info(f"Created new user: {user_id}")
+            else:
+                # Update user's last active time and chat_id
+                user.last_active = datetime.utcnow()
+                user.chat_id = chat_id
+                await session.commit()
+                logger.info(f"Updated existing user: {user_id}")
+            
+            return user
+    except Exception as e:
+        logger.error(f"Error in get_or_create_user: {e}")
+        raise
+
+async def create_story(user_id: int, story_text: str) -> Story:
+    try:
+        async with async_session() as session:
+            # Verify user exists
+            user = await session.get(User, user_id)
+            if not user:
+                raise ValueError(f"User {user_id} not found")
+            
+            story = Story(user_id=user_id, story_text=story_text)
             session.add(story)
             await session.commit()
-            return story.id
-    
-    async def add_feedback(self, story_id: int, responder_id: int, feedback_text: str) -> None:
-        async with self.async_session() as session:
+            await session.refresh(story)  # Refresh to get the story_id
+            logger.info(f"Created new story {story.story_id} for user {user_id}")
+            return story
+    except Exception as e:
+        logger.error(f"Error in create_story: {e}")
+        raise
+
+async def get_story(story_id: int) -> Story:
+    try:
+        async with async_session() as session:
+            # Use a more direct approach to get the story with its user
+            story = await session.get(Story, story_id)
+            if story:
+                # Explicitly load the user relationship
+                await session.refresh(story, ['user'])
+                logger.info(f"Found story {story_id} with user {story.user.user_id} and chat_id {story.user.chat_id}")
+            else:
+                logger.warning(f"Story not found: {story_id}")
+            return story
+    except Exception as e:
+        logger.error(f"Error in get_story: {e}")
+        raise
+
+async def get_random_users(exclude_user_id: int, count: int) -> list[User]:
+    try:
+        async with async_session() as session:
+            result = await session.execute(
+                select(User)
+                .where(User.user_id != exclude_user_id)
+                .order_by(func.random())
+                .limit(count)
+            )
+            users = result.scalars().all()
+            logger.info(f"Found {len(users)} random users")
+            return users
+    except Exception as e:
+        logger.error(f"Error in get_random_users: {e}")
+        raise
+
+async def create_feedback(story_id: int, responder_id: int, feedback_text: str) -> Feedback:
+    try:
+        async with async_session() as session:
+            # Verify story and user exist
+            story = await session.get(Story, story_id)
+            if not story:
+                logger.error(f"Story {story_id} not found when creating feedback")
+                raise ValueError(f"Story {story_id} not found")
+            
+            user = await session.get(User, responder_id)
+            if not user:
+                logger.error(f"User {responder_id} not found when creating feedback")
+                raise ValueError(f"User {responder_id} not found")
+            
+            # Create feedback object
             feedback = Feedback(
                 story_id=story_id,
                 responder_id=responder_id,
-                feedback_text=feedback_text
+                feedback_text=feedback_text,
+                timestamp=datetime.utcnow()
             )
+            
+            # Add to session and commit
             session.add(feedback)
             await session.commit()
-    
-    async def get_story(self, story_id: int) -> Optional[Story]:
-        async with self.async_session() as session:
-            return await session.query(Story).filter(Story.id == story_id).first()
-    
-    async def get_all_users(self) -> List[User]:
-        async with self.async_session() as session:
-            result = await session.query(User).all()
-            return result
-    
-    async def get_user_feedback(self, user_id: int) -> List[Feedback]:
-        async with self.async_session() as session:
-            stories = await session.query(Story).filter(Story.user_id == user_id).all()
-            story_ids = [story.id for story in stories]
-            feedback = await session.query(Feedback).filter(Feedback.story_id.in_(story_ids)).all()
-            return feedback 
+            
+            # Refresh to get the feedback_id
+            await session.refresh(feedback)
+            
+            logger.info(f"Created feedback {feedback.feedback_id} for story {story_id} from user {responder_id}")
+            logger.info(f"Feedback text: {feedback_text[:50]}...")
+            
+            return feedback
+    except Exception as e:
+        logger.error(f"Error in create_feedback: {e}")
+        raise
+
+async def get_story_feedback(story_id: int) -> list[Feedback]:
+    try:
+        async with async_session() as session:
+            # First check if the story exists
+            story = await session.get(Story, story_id)
+            if not story:
+                logger.error(f"Story {story_id} not found when getting feedback")
+                return []
+            
+            result = await session.execute(
+                select(Feedback)
+                .where(Feedback.story_id == story_id)
+                .order_by(Feedback.timestamp)
+            )
+            feedback_list = result.scalars().all()
+            logger.info(f"Found {len(feedback_list)} feedback entries for story {story_id}")
+            for feedback in feedback_list:
+                logger.info(f"Feedback {feedback.feedback_id}: {feedback.feedback_text[:50]}...")
+            return feedback_list
+    except Exception as e:
+        logger.error(f"Error in get_story_feedback: {e}")
+        raise
+
+async def mark_story_feedback_sent(story_id: int):
+    try:
+        async with async_session() as session:
+            story = await session.get(Story, story_id)
+            if story:
+                story.feedback_sent = True
+                await session.commit()
+                logger.info(f"Marked story {story_id} as feedback sent")
+            else:
+                logger.warning(f"Story {story_id} not found when marking feedback sent")
+    except Exception as e:
+        logger.error(f"Error in mark_story_feedback_sent: {e}")
+        raise
+
+async def get_user_stories(user_id: int) -> list[Story]:
+    try:
+        async with async_session() as session:
+            result = await session.execute(
+                select(Story)
+                .where(Story.user_id == user_id)
+                .order_by(Story.timestamp.desc())
+            )
+            stories = result.scalars().all()
+            logger.info(f"Found {len(stories)} stories for user: {user_id}")
+            return stories
+    except Exception as e:
+        logger.error(f"Error in get_user_stories: {e}")
+        raise
+
+async def check_story_cooldown(user_id: int, cooldown_seconds: int) -> bool:
+    try:
+        async with async_session() as session:
+            result = await session.execute(
+                select(Story)
+                .where(Story.user_id == user_id)
+                .order_by(Story.timestamp.desc())
+                .limit(1)
+            )
+            last_story = result.scalar_one_or_none()
+            
+            if not last_story:
+                return False
+                
+            time_diff = datetime.utcnow() - last_story.timestamp
+            is_in_cooldown = time_diff.total_seconds() < cooldown_seconds
+            logger.info(f"User {user_id} cooldown check: {is_in_cooldown}")
+            return is_in_cooldown
+    except Exception as e:
+        logger.error(f"Error in check_story_cooldown: {e}")
+        raise
+
+async def get_user(user_id: int) -> User:
+    """Get a user by ID."""
+    try:
+        async with async_session() as session:
+            user = await session.get(User, user_id)
+            if user:
+                logger.info(f"Found user {user_id}: {user.first_name}")
+            else:
+                logger.warning(f"User not found: {user_id}")
+            return user
+    except Exception as e:
+        logger.error(f"Error in get_user: {e}")
+        raise 

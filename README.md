@@ -1,67 +1,17 @@
-# Грелка 🦝 · 7 апреля 2025 года
+# Грелка 🦝 · 18 апреля 2025 года
 
-Ранний прототип Telegram Story Sharing Bot. В этой версии бот выбирает до десяти читателей для каждой истории. Интерфейс на английском языке.
+Историческая версия Telegram Story Bot, восстановленная из одной контрольной точки Cursor. В ней уже есть русские сообщения «ботика-енотика», анонимная рассылка истории и немедленный ответ с подписью читателя.
 
-Для запуска и разработки используй [актуальную версию в main](https://github.com/apazidi/grelkabot/tree/main). Здесь сохранён исторический код без исправлений. В комплект не входят файлы окружения. В прототипе токен читается из переменной `TELEGRAM_BOT_TOKEN`.
+Изменена одна строка в `config.py`. Вместо сохранённого в коде токена бот читает переменную окружения `BOT_TOKEN`. Остальные четыре модуля и `requirements.txt` совпадают со снимком Cursor. README и файлы проверки перед коммитом добавлены при публикации.
 
-<details>
-<summary>Исходный README от 7 апреля</summary>
+## Что удалось проверить
 
-# Telegram Story Sharing Bot
+При локальной проверке бот работал с временной SQLite и имитацией API Telegram. Из 12 участников историю получили 10 случайных читателей. Автор в рассылку не попал. Подписанный ответ вернулся автору и появился в `/myfeedback`. Повторное нажатие кнопки тем же читателем бот отклонил.
 
-A Telegram bot that enables users to share personal stories and receive positive feedback from a randomly selected group of users.
+Проверка выполнена на Python 3.12 с версиями пакетов из `requirements.txt`. Перед запуском на пустой базе нужно один раз вызвать `database.init_db()` через `asyncio.run`.
 
-## Features
+## Ограничения
 
-- User registration and management
-- Story submission and sharing
-- Random user selection for feedback
-- Anonymous feedback collection
-- Feedback viewing and management
+Старый код выводит в журнал SQL-запросы и части сообщений. Список ответивших хранится в памяти процесса. Используй эту копию только с тестовыми данными.
 
-## Setup
-
-1. Clone this repository
-2. Install dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
-3. Create a new bot with [@BotFather](https://t.me/BotFather) on Telegram
-4. Copy `.env.example` to `.env` and add your bot token:
-   ```bash
-   cp .env.example .env
-   ```
-5. Edit `.env` and replace `your_bot_token_here` with your actual bot token
-
-## Running the Bot
-
-1. Start the bot:
-   ```bash
-   python bot.py
-   ```
-
-## Commands
-
-- `/start` - Register and greet user
-- `/share` - Begin the story submission process
-- `/myfeedback` - View received feedback
-- `/help` - Show help message
-
-## How It Works
-
-1. Users start the bot with `/start` to register
-2. Users can share stories using `/share`
-3. When a story is shared, 10 random users are selected to provide feedback
-4. Selected users receive the story and can provide feedback
-5. Feedback is collected and sent to the story author
-6. Users can view their received feedback using `/myfeedback`
-
-## Database
-
-The bot uses SQLite with SQLAlchemy for data storage. The database file (`story_bot.db`) will be created automatically when the bot starts.
-
-## Contributing
-
-Feel free to submit issues and enhancement requests!
-
-</details>
+[Актуальная версия проекта](https://github.com/apazidi/grelkabot/tree/main) · [Снимок от 23 апреля](https://github.com/apazidi/grelkabot/tree/legacy-2025)
