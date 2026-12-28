@@ -72,6 +72,14 @@ python3 -m unittest discover -v
 
 В апреле 2025 года я попробовал вайбкодинг на Telegram-боте. Истории уходили, а ответы автору не возвращались. На девятой итерации заработало. [Тогда я записал, как всё прошло](https://t.me/apazidi_IT/52), и пообещал в следующий раз начать с тестов. В декабре 2026 года повторил эксперимент. Теперь у этой ошибки есть собственный тест.
 
+### Что изменилось за 20 месяцев
+
+Попросил ИИ выступить в роли руководителя разработки и сделать придирчивое code review старой и новой «Грелки». Сравнили, какие вопросы возникают к разработчику при приёмке одной и той же задачи с разницей в 20 месяцев.
+
+В [рабочем снимке из Cursor от 18 апреля](https://github.com/apazidi/grelkabot/tree/44d10fb066aa244443d0fd754980c4bdfbbf15b5) отзыв дошёл до автора. В [копии от 23 апреля](https://github.com/apazidi/grelkabot/tree/054187fc6979d0de6a15fda7024f0642e7df183b) читатели вообще не получали историю. В декабрьской версии на момент ревью прошли 26 штатных тестов. А в дополнительном сценарии поздравление с марафоном получил автор истории про релиз.
+
+[Разбор с примерами кода и тестами](docs/review/README.md) · [Задачи по итогам ревью](https://github.com/apazidi/grelkabot/issues)
+
 [telegram-bot](https://github.com/topics/telegram-bot) · [python](https://github.com/topics/python) · [peer-support](https://github.com/topics/peer-support) · [positive-feedback](https://github.com/topics/positive-feedback) · [vibe-coding](https://github.com/topics/vibe-coding)
 
 ## Перед коммитом
