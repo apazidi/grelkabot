@@ -2,8 +2,10 @@
 import json
 import logging
 import re
-import sqlite3
 import time
+from datetime import datetime, timezone
+
+from database import connect
 
 
 class ApiError(Exception):
@@ -58,45 +60,13 @@ def interval(seconds):
     return f"{seconds} с"
 
 
-SCHEMA = """
-PRAGMA foreign_keys=ON;
-PRAGMA journal_mode=WAL;
-PRAGMA secure_delete=ON;
-CREATE TABLE IF NOT EXISTS users (
-    uid INTEGER PRIMARY KEY, active INTEGER NOT NULL DEFAULT 1,
-    stage TEXT NOT NULL DEFAULT '', signature TEXT NOT NULL, last_share INTEGER, last_active INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS stories (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    author INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, body TEXT NOT NULL,
-    created INTEGER NOT NULL, deadline INTEGER,
-    state TEXT NOT NULL CHECK(state IN ('draft','open','closed')),
-    quick_only INTEGER NOT NULL DEFAULT 0, mode TEXT NOT NULL, extra_at INTEGER);
-CREATE UNIQUE INDEX IF NOT EXISTS single_draft ON stories(author) WHERE state='draft';
-CREATE INDEX IF NOT EXISTS due ON stories(state,deadline);
-CREATE TABLE IF NOT EXISTS invitations (
-    sid INTEGER NOT NULL REFERENCES stories ON DELETE CASCADE,
-    reader INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
-    state TEXT NOT NULL DEFAULT 'waiting' CHECK(state IN ('waiting','answered','skipped')),
-    signature TEXT NOT NULL, feedback TEXT, answered_at INTEGER, PRIMARY KEY(sid,reader));
-CREATE INDEX IF NOT EXISTS waiting_by_user ON invitations(reader,state);
-CREATE TABLE IF NOT EXISTS outbox (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER NOT NULL,
-    sid INTEGER REFERENCES stories ON DELETE CASCADE, by_reader INTEGER, kind TEXT NOT NULL,
-    method TEXT NOT NULL, body TEXT NOT NULL, due INTEGER NOT NULL, attempts INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS received (id INTEGER PRIMARY KEY, stamp INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, val INTEGER NOT NULL);
-"""
-
-
 class Bot:
     def __init__(self, path, *, now=time.time, window=86400, cooldown=300,
                  admin=0, allowed=(), retention_days=30, mode="instant"):
         if mode not in ("batch", "instant"):
             raise ValueError("DELIVERY_MODE должен быть instant или batch.")
         self.mode = mode
-        self.db = sqlite3.connect(path)
-        self.db.row_factory = sqlite3.Row
-        self.db.executescript(SCHEMA)
+        self.db = connect(path)
         self.now = lambda: int(now())
         self.window = window
         self.cooldown = cooldown
@@ -153,7 +123,8 @@ class Bot:
             if cb:
                 self.action(uid, cb.get("data", ""))
             else:
-                self.message(uid, (msg.get("text") or "").strip(), source)
+                self.message(uid, (msg.get("text") or "").strip(), source,
+                             explicit_reply=any(k in msg for k in ("reply_to_message", "external_reply", "quote")))
 
     def active_user(self, uid):
         user = self.one("SELECT * FROM users WHERE uid=?", uid)
@@ -169,7 +140,7 @@ class Bot:
                     "Ник или имя беру при /start.")
         return "В этом режиме бот соберёт ответы без подписей и отправит их одной подборкой."
 
-    def message(self, uid, text, source):
+    def message(self, uid, text, source, *, explicit_reply=False):
         cmd = text.split(maxsplit=1)[0].split("@")[0].lower() if text.startswith("/") else ""
         if cmd == "/help":
             return self.send(uid, HELP + "\n\n" + self.mode_note())
@@ -204,18 +175,24 @@ class Bot:
             return self.send(uid, "Участников · {}\nОткрытых историй · {}\nОтветов · {}\nВ очереди · {}".format(*counts))
         if cmd == "/myfeedback":
             return self.mine(uid)
-        user = self.active_user(uid)
-        if not user:
-            return
         if cmd == "/cancel":
             self.clear(uid)
             return self.send(uid, "Ввод отменён.", MENU)
+        user = self.active_user(uid)
+        if not user:
+            return
         if cmd == "/share":
             return self.begin(uid)
         if cmd:
             return self.send(uid, "Такой команды нет. Посмотри /help.", MENU)
         if not text:
             return self.send(uid, "Подойдёт сообщение с текстом. Отменить ввод — /cancel.")
+        if explicit_reply:
+            if user["stage"].startswith("reply:"):
+                self.stage(uid)
+            return self.send(uid, "Не могу подтвердить, к какой истории относится ответ. "
+                             "Ничего не отправлено. Нажми «Написать» под нужной историей "
+                             "и пришли текст обычным сообщением.")
         if user["stage"] == "writing":
             if units(text) > 2000:
                 return self.send(uid, "Сократи историю до 2 000 знаков и пришли снова.")
@@ -315,11 +292,15 @@ class Bot:
         keys.append([button("Пропустить", f"skip:{sid}")])
         for reader, signature in users:
             self.sql("INSERT INTO invitations(sid,reader,signature) VALUES(?,?,?)", sid, reader, signature)
-            note = (f"Автор увидит твою подпись — {signature}." if story["mode"] == "instant"
-                    else "Ответ уйдёт без подписи.")
-            left = interval(max(1,story["deadline"]-self.now()))
-            self.send(reader, f"🦝 История №{sid}\n\n{story['body']}\n\n"
-                      f"Поддержишь? На ответ есть {left}. {note}", keys, sid=sid, kind="invite")
+            self.send(reader, self.invitation_text(story, signature), keys, sid=sid, kind="invite")
+
+    @staticmethod
+    def invitation_text(story, signature):
+        note = (f"Автор увидит твою подпись — {signature}." if story["mode"] == "instant"
+                else "Ответ уйдёт без подписи.")
+        end = datetime.fromtimestamp(story["deadline"], timezone.utc)
+        return (f"🦝 История №{story['id']}\n\n{story['body']}\n\n"
+                f"Поддержишь? Ответить можно до {end:%d.%m.%Y %H:%M:%S} UTC. {note}")
 
     def respond(self, uid, sid, action, text=None):
         row = self.one("""SELECT s.*,i.state AS status,i.signature FROM stories s JOIN invitations i ON s.id=i.sid
@@ -344,6 +325,8 @@ class Bot:
                     WHERE sid=? AND reader=? AND state='waiting'""",
                  "skipped" if skip else "answered", QUICK.get(action, text), self.now(), sid, uid)
         self.sql("UPDATE users SET stage='' WHERE uid=? AND stage=?", uid, f"reply:{sid}")
+        if not skip:
+            self.sql("UPDATE stories SET extra_at=NULL WHERE id=? AND extra_at IS NOT NULL", sid)
         if not skip and row["mode"] == "instant":
             self.send(row["author"], f"🦝 Енотик принёс ответ на историю №{sid}\n"
                       f"«{brief(row['body'])}»\n\n{QUICK.get(action,text)}\n\n"
@@ -373,20 +356,18 @@ class Bot:
         self.send(uid, text, sid=row["id"], kind="history")
 
     def finish(self, sid):
-        story = self.one("SELECT * FROM stories WHERE id=? AND state='open'", sid)
-        if story is None:
+        # Only the connection that closes the story can enqueue its batch.
+        closed = self.sql("""UPDATE stories SET state='closed', extra_at=NULL
+            WHERE id=? AND state='open' AND (deadline<=? OR (extra_at IS NULL AND
+                NOT EXISTS (SELECT 1 FROM invitations WHERE sid=? AND state='waiting')))""",
+                          sid, self.now(), sid)
+        if not closed.rowcount:
             return
-        if story["deadline"] > self.now() and self.one(
-                "SELECT 1 FROM invitations WHERE sid=? AND state='waiting'", sid):
-            return
-        if story["extra_at"] and story["deadline"] > self.now() and not self.one(
-                "SELECT 1 FROM invitations WHERE sid=? AND state='answered'", sid):
-            return
-        self.sql("UPDATE stories SET state='closed', extra_at=NULL WHERE id=?", sid)
+        story = self.one("SELECT * FROM stories WHERE id=?", sid)
         self.sql("DELETE FROM outbox WHERE kind='invite' AND sid=?", sid)
         self.sql("UPDATE users SET stage='' WHERE stage=?", f"reply:{sid}")
         if story["mode"] == "batch":
-            self.send(story["author"], self.render(self.one("SELECT * FROM stories WHERE id=?", sid)),
+            self.send(story["author"], self.render(story),
                       MENU, sid=sid, kind="batch")
 
     def mine(self, uid):
@@ -430,6 +411,8 @@ class Bot:
     def tick(self):
         """Run even if getUpdates times out or the bot has just restarted."""
         with self.db:
+            if not self.db.in_transaction:
+                self.sql("BEGIN IMMEDIATE")
             now = self.now()
             for sid, in self.sql("SELECT id FROM stories WHERE state='open' AND deadline<=?", now).fetchall():
                 self.finish(sid)
@@ -438,8 +421,7 @@ class Bot:
             for row in extras:
                 sid = row["id"]
                 self.sql("UPDATE stories SET extra_at=NULL WHERE id=?", sid)
-                if not self.one("SELECT 1 FROM invitations WHERE sid=? AND state='answered'", sid):
-                    self.invite(row, self.readers(row["author"], sid))
+                self.invite(row, self.readers(row["author"], sid))
                 self.finish(sid)
             last = self.one("SELECT val FROM meta WHERE name='cleaned'")
             if last and now - last[0] < 600:
@@ -465,8 +447,19 @@ class Bot:
                 with self.db:
                     self.sql("DELETE FROM outbox WHERE id=?", item["id"])
                 continue
+            body = json.loads(item["body"])
+            if item["kind"] == "invite":
+                # Also refresh old queued invitations on upgrade or delivery retry.
+                invite = self.one("""SELECT s.*, i.signature FROM stories s JOIN invitations i ON s.id=i.sid
+                    WHERE s.id=? AND i.reader=? AND s.state='open' AND i.state='waiting'
+                    AND s.deadline>?""", item["sid"], item["uid"], self.now())
+                if not invite:
+                    with self.db:
+                        self.sql("DELETE FROM outbox WHERE id=?", item["id"])
+                    continue
+                body["text"] = self.invitation_text(invite, invite["signature"])
             try:
-                api(item["method"], **json.loads(item["body"]))
+                api(item["method"], **body)
             except ApiError as exc:
                 if exc.code in (401, 409):
                     raise

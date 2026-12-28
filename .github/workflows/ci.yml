@@ -31,6 +31,7 @@ jobs:
         run: |
           python3 -c 'import unittest, sys; sys.exit(0 if unittest.defaultTestLoader.discover(".").countTestCases() else "No tests found")'
           python3 -m unittest discover -v
+          python3 docs/review/check_2026.py -v
       - run: python3 demo.py --auto
       - run: python3 demo.py --auto --batch
       - run: node tests/demo_ui.cjs
