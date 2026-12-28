@@ -1,67 +1,76 @@
-# Грелка 🦝 · 7 апреля 2025 года
+# Грелка 🦝 · 23 апреля 2025 года
 
-Ранний прототип Telegram Story Sharing Bot. В этой версии бот выбирает до десяти читателей для каждой истории. Интерфейс на английском языке.
+Архив исходников Telegram Story Bot с русскими сообщениями «ботика-енотика». В предыдущем коммите этой ветки сохранён англоязычный прототип от 7 апреля.
 
-Для запуска и разработки используй [актуальную версию в main](https://github.com/apazidi/grelkabot/tree/main). Здесь сохранён исторический код без исправлений. В комплект не входят файлы окружения. В прототипе токен читается из переменной `TELEGRAM_BOT_TOKEN`.
+**Для запуска и разработки используй [актуальную версию в main](https://github.com/apazidi/grelkabot/tree/main).** Код 2025 года сохранён без исправлений. В нём есть расхождения между обработчиками и базой данных. Например, `bot.py` обращается к `get_db().async_session()`, а `database.py` возвращает асинхронный генератор.
+
+В этой копии `config.py` читает токен из `TELEGRAM_TOKEN`. Старый обработчик вебхука в `app.py` записывает адрес с токеном и входящие сообщения в журнал. Не подключай к нему действующего бота. Локальные настройки, журналы и база данных исключены.
 
 <details>
-<summary>Исходный README от 7 апреля</summary>
+<summary>Исходный README от 23 апреля</summary>
 
-# Telegram Story Sharing Bot
+# Telegram Story Bot
 
-A Telegram bot that enables users to share personal stories and receive positive feedback from a randomly selected group of users.
+A Telegram bot that allows users to share stories and receive feedback from other users.
 
 ## Features
 
-- User registration and management
-- Story submission and sharing
-- Random user selection for feedback
-- Anonymous feedback collection
-- Feedback viewing and management
+- Share stories with the community
+- Receive feedback from other users
+- View feedback history
+- Immediate feedback notifications
+- User-friendly interface in Russian
 
 ## Setup
 
-1. Clone this repository
-2. Install dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
-3. Create a new bot with [@BotFather](https://t.me/BotFather) on Telegram
-4. Copy `.env.example` to `.env` and add your bot token:
-   ```bash
-   cp .env.example .env
-   ```
-5. Edit `.env` and replace `your_bot_token_here` with your actual bot token
+1. Clone the repository:
+```bash
+git clone https://github.com/yourusername/telegram_story_bot.git
+cd telegram_story_bot
+```
 
-## Running the Bot
+2. Create a virtual environment and activate it:
+```bash
+python -m venv venv
+source venv/bin/activate  # On Windows: venv\Scripts\activate
+```
 
-1. Start the bot:
-   ```bash
-   python bot.py
-   ```
+3. Install dependencies:
+```bash
+pip install -r requirements.txt
+```
+
+4. Create a `.env` file with your bot token:
+```
+BOT_TOKEN=your_bot_token_here
+```
+
+5. Initialize the database:
+```bash
+python -c "import database; import asyncio; asyncio.run(database.init_db())"
+```
+
+6. Start the bot:
+```bash
+python bot.py
+```
 
 ## Commands
 
-- `/start` - Register and greet user
-- `/share` - Begin the story submission process
-- `/myfeedback` - View received feedback
-- `/help` - Show help message
+- `/start` - Start the bot
+- `/help` - Show help information
+- `/share` - Share a new story
+- `/myfeedback` - View your feedback history
 
-## How It Works
+## Feedback System
 
-1. Users start the bot with `/start` to register
-2. Users can share stories using `/share`
-3. When a story is shared, 10 random users are selected to provide feedback
-4. Selected users receive the story and can provide feedback
-5. Feedback is collected and sent to the story author
-6. Users can view their received feedback using `/myfeedback`
+- Users can share stories using the `/share` command
+- Other users can provide feedback by clicking the "Give Feedback" button
+- Story owners receive immediate notifications when feedback is received
+- All feedback is stored and can be viewed using the `/myfeedback` command
 
-## Database
+## License
 
-The bot uses SQLite with SQLAlchemy for data storage. The database file (`story_bot.db`) will be created automatically when the bot starts.
-
-## Contributing
-
-Feel free to submit issues and enhancement requests!
+MIT License
 
 </details>

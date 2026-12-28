@@ -1,203 +1,271 @@
 import os
 import logging
-import random
-from datetime import datetime
-from typing import Dict, List, Optional
-
-from dotenv import load_dotenv
+import asyncio
+from typing import Optional
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     Application,
     CommandHandler,
     MessageHandler,
     CallbackQueryHandler,
-    ContextTypes,
+    ConversationHandler,
     filters,
+    ContextTypes,
+)
+from database import init_db, get_db, User, Story, Feedback
+from messages import (
+    WELCOME_MESSAGE,
+    HELP_MESSAGE,
+    SHARE_PROMPT,
+    STORY_SENT,
+    FEEDBACK_REQUEST,
+    FEEDBACK_PROMPT,
+    FEEDBACK_THANKS,
+    FEEDBACK_ALREADY_GIVEN,
+    FEEDBACK_ERROR,
+    IMMEDIATE_FEEDBACK,
+    COLLECTED_FEEDBACK,
+    NO_STORIES,
+    STORY_HEADER,
+    NO_USERS_AVAILABLE,
+    GENERAL_ERROR,
+    OPERATION_CANCELLED,
+    UNKNOWN_USER,
+)
+from dotenv import load_dotenv
+from config import (
+    BOT_TOKEN,
+    REQUIRED_FEEDBACK_COUNT,
+    FEEDBACK_USERS_COUNT,
+    FEEDBACK_TIMEOUT,
+    STORY_COOLDOWN,
+    ADMIN_USER_IDS,
 )
 
-from database import Database, User, Story, Feedback
-
-# Load environment variables
-load_dotenv()
-
-# Configure logging
+# Enable logging
 logging.basicConfig(
+    filename='bot.log',
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
     level=logging.INFO
 )
 logger = logging.getLogger(__name__)
 
-# Initialize database
-db = Database()
+# Conversation states
+WAITING_FOR_STORY = 0
+WAITING_FOR_FEEDBACK = 1
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle the /start command."""
-    user = update.effective_user
-    chat_id = update.effective_chat.id
-    
-    # Register user in database
-    await db.add_user(
-        user_id=user.id,
-        first_name=user.first_name,
-        username=user.username,
-        chat_id=chat_id
-    )
-    
-    welcome_message = (
-        f"👋 Hello {user.first_name}!\n\n"
-        "Welcome to the Story Sharing Bot! Here you can:\n"
-        "• Share your stories with others\n"
-        "• Receive positive feedback from the community\n"
-        "• Support others with kind words\n\n"
-        "Use /share to submit your story or /help to learn more!"
-    )
-    
-    await update.message.reply_text(welcome_message)
+    """Send a message when the command /start is issued."""
+    try:
+        user = update.effective_user
+        logger.info(f"User {user.id} started the bot")
+        
+        # Create or update user in database
+        async with get_db().async_session() as session:
+            await get_db().create_or_update_user(
+                user_id=user.id,
+                first_name=user.first_name,
+                username=user.username,
+                chat_id=update.effective_chat.id
+            )
+        
+        welcome_message = (
+            "Привет! Я бот для обмена историями и получения обратной связи.\n\n"
+            "Доступные команды:\n"
+            "/start - Начать работу с ботом\n"
+            "/help - Показать справку\n"
+            "/share - Поделиться историей\n"
+            "/myfeedback - Посмотреть полученную обратную связь"
+        )
+        await update.message.reply_text(welcome_message)
+    except Exception as e:
+        logger.error(f"Error in start command: {e}")
+        await update.message.reply_text(
+            "Произошла ошибка. Пожалуйста, попробуйте позже или свяжитесь с администратором."
+        )
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle the /help command."""
-    help_text = (
-        "📚 *How to use this bot:*\n\n"
-        "1️⃣ /share - Submit your story\n"
-        "2️⃣ /myfeedback - View feedback you've received\n"
-        "3️⃣ /help - Show this help message\n\n"
-        "When someone shares a story, you might be randomly selected "
-        "to provide positive feedback. Your feedback helps create a "
-        "supportive community! 🌟"
-    )
-    
-    await update.message.reply_text(help_text, parse_mode='Markdown')
+    """Send help message when the command /help is issued."""
+    await update.message.reply_text(HELP_MESSAGE)
 
-async def share_story(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle the /share command and story submission."""
-    if not context.user_data.get('sharing_story'):
-        context.user_data['sharing_story'] = True
-        await update.message.reply_text(
-            "Please share your story. You can write it in one message, "
-            "and I'll save it for others to provide feedback."
-        )
-        return
+async def share_story(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Start the story sharing conversation."""
+    await update.message.reply_text(SHARE_PROMPT)
+    return WAITING_FOR_STORY
 
-    # Save the story
-    story_text = update.message.text
-    user_id = update.effective_user.id
-    
-    story_id = await db.add_story(
-        user_id=user_id,
-        story_text=story_text
-    )
-    
-    # Select random users for feedback
-    users = await db.get_all_users()
-    users = [u for u in users if u.user_id != user_id]  # Exclude story author
-    
-    if len(users) > 10:
-        selected_users = random.sample(users, 10)
-    else:
-        selected_users = users
-    
-    # Send story to selected users for feedback
-    for user in selected_users:
-        keyboard = [
-            [InlineKeyboardButton("Send Feedback", callback_data=f"feedback_{story_id}")]
-        ]
+async def receive_story(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Receive and store the user's story."""
+    try:
+        user = update.effective_user
+        story_text = update.message.text
+        logger.info(f"Received story from user {user.id}")
+        
+        # Store the story in database
+        async with get_db().async_session() as session:
+            story = await get_db().create_story(user.id, story_text)
+            logger.info(f"Created story {story.story_id} for user {user.id}")
+        
+        # Create keyboard for feedback
+        keyboard = [[InlineKeyboardButton("Дать обратную связь", callback_data=f"feedback_{story.story_id}")]]
         reply_markup = InlineKeyboardMarkup(keyboard)
         
-        await context.bot.send_message(
-            chat_id=user.chat_id,
-            text=f"📝 *New Story to Review:*\n\n{story_text}\n\n"
-                 "Please provide positive feedback for this story!",
-            reply_markup=reply_markup,
-            parse_mode='Markdown'
+        # Send the story with feedback button
+        await update.message.reply_text(
+            f"История сохранена! Теперь другие пользователи могут оставить обратную связь.\n\n"
+            f"Ваша история:\n{story_text}",
+            reply_markup=reply_markup
         )
-    
-    context.user_data['sharing_story'] = False
-    await update.message.reply_text(
-        "Thank you for sharing your story! Selected community members "
-        "will provide feedback soon. 🌟"
-    )
+        
+        return ConversationHandler.END
+    except Exception as e:
+        logger.error(f"Error receiving story: {e}")
+        await update.message.reply_text(
+            "Произошла ошибка при сохранении истории. Пожалуйста, попробуйте позже."
+        )
+        return ConversationHandler.END
 
-async def handle_feedback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle feedback submission."""
+async def feedback_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Handle the feedback button press."""
     query = update.callback_query
     await query.answer()
     
     story_id = int(query.data.split('_')[1])
-    story = await db.get_story(story_id)
+    user_id = update.effective_user.id
+    db = get_db()
     
-    if not story:
-        await query.message.reply_text("Sorry, this story is no longer available.")
-        return
+    # Check if user already gave feedback
+    if await db.has_user_given_feedback(story_id, user_id):
+        await query.message.reply_text(FEEDBACK_ALREADY_GIVEN)
+        return ConversationHandler.END
     
-    context.user_data['feedback_story_id'] = story_id
-    await query.message.reply_text(
-        "Please write your positive feedback for this story. "
-        "Be kind and supportive! 🌟"
-    )
+    # Store story_id in user_data for the feedback conversation
+    context.user_data['story_id'] = story_id
+    logger.info(f"Set story_id {story_id} for user {user_id} feedback")
+    
+    await query.message.reply_text(FEEDBACK_PROMPT)
+    return WAITING_FOR_FEEDBACK
 
-async def save_feedback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Save the feedback and notify the story author."""
-    if 'feedback_story_id' not in context.user_data:
-        return
-    
-    story_id = context.user_data['feedback_story_id']
+async def receive_feedback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Receive and store feedback, then send it to the story owner."""
     feedback_text = update.message.text
-    responder_id = update.effective_user.id
+    user_id = update.effective_user.id
+    story_id = context.user_data.get('story_id')
     
-    # Save feedback
-    await db.add_feedback(
-        story_id=story_id,
-        responder_id=responder_id,
-        feedback_text=feedback_text
-    )
+    if not story_id:
+        await update.message.reply_text(GENERAL_ERROR)
+        return ConversationHandler.END
     
-    # Get story author
-    story = await db.get_story(story_id)
-    if story:
-        # Send feedback to story author
-        await context.bot.send_message(
-            chat_id=story.user_id,
-            text=f"🌟 *New Feedback Received!*\n\n{feedback_text}",
-            parse_mode='Markdown'
-        )
+    db = get_db()
     
-    del context.user_data['feedback_story_id']
-    await update.message.reply_text(
-        "Thank you for your feedback! The story author will appreciate your kind words. 🌟"
-    )
+    try:
+        # Create feedback
+        async with db.async_session() as session:
+            feedback = await db.create_feedback(story_id, user_id, feedback_text)
+            logger.info(f"Created feedback {feedback.feedback_id} for story {story_id}")
+        
+        # Get story and its owner
+        async with db.async_session() as session:
+            story = await db.get_story(story_id)
+            if story and story.user.chat_id:
+                # Get feedback sender's info
+                async with db.async_session() as session:
+                    sender = await db.get_user(user_id)
+                    sender_name = f"{sender.first_name} (@{sender.username})" if sender.username else sender.first_name
+                
+                # Send immediate feedback to story owner
+                await context.bot.send_message(
+                    chat_id=story.user.chat_id,
+                    text=IMMEDIATE_FEEDBACK.format(
+                        user_name=sender_name,
+                        feedback_text=feedback_text
+                    )
+                )
+                logger.info(f"Sent immediate feedback to story owner {story.user.user_id}")
+        
+        await update.message.reply_text(FEEDBACK_THANKS)
+    except Exception as e:
+        logger.error(f"Error creating feedback: {e}")
+        await update.message.reply_text(FEEDBACK_ERROR)
+    
+    return ConversationHandler.END
 
 async def my_feedback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Show feedback received by the user."""
-    user_id = update.effective_user.id
-    feedbacks = await db.get_user_feedback(user_id)
-    
-    if not feedbacks:
+    """Send the user's feedback history."""
+    try:
+        user = update.effective_user
+        logger.info(f"User {user.id} requested feedback history")
+        
+        # Get user's stories with feedback
+        async with get_db().async_session() as session:
+            stories = await get_db().get_user_stories_with_feedback(user.id)
+        
+        if not stories:
+            await update.message.reply_text("У вас пока нет историй с обратной связью.")
+            return
+        
+        # Send each story with its feedback
+        for story in stories:
+            feedback_text = "\n\n".join([f.feedback_text for f in story.feedback])
+            message = (
+                f"История:\n{story.story_text}\n\n"
+                f"Обратная связь:\n{feedback_text}"
+            )
+            await update.message.reply_text(message)
+    except Exception as e:
+        logger.error(f"Error getting feedback: {e}")
         await update.message.reply_text(
-            "You haven't received any feedback yet. Share a story to get started! 🌟"
+            "Произошла ошибка при получении обратной связи. Пожалуйста, попробуйте позже."
         )
-        return
-    
-    message = "📚 *Your Received Feedback:*\n\n"
-    for feedback in feedbacks:
-        message += f"• {feedback.feedback_text}\n\n"
-    
-    await update.message.reply_text(message, parse_mode='Markdown')
 
-def main() -> None:
+async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Cancel the current conversation."""
+    await update.message.reply_text(OPERATION_CANCELLED)
+    return ConversationHandler.END
+
+def main():
     """Start the bot."""
     # Create the Application and pass it your bot's token
-    application = Application.builder().token(os.getenv('TELEGRAM_BOT_TOKEN')).build()
+    application = Application.builder().token(BOT_TOKEN).build()
+
+    # Add conversation handler for story sharing
+    story_conv_handler = ConversationHandler(
+        entry_points=[CommandHandler("share", share_story)],
+        states={
+            WAITING_FOR_STORY: [MessageHandler(filters.TEXT & ~filters.COMMAND, receive_story)],
+        },
+        fallbacks=[CommandHandler("cancel", cancel)],
+    )
+
+    # Add conversation handler for feedback
+    feedback_conv_handler = ConversationHandler(
+        entry_points=[CallbackQueryHandler(feedback_button, pattern="^feedback_")],
+        states={
+            WAITING_FOR_FEEDBACK: [MessageHandler(filters.TEXT & ~filters.COMMAND, receive_feedback)],
+        },
+        fallbacks=[CommandHandler("cancel", cancel)],
+    )
 
     # Add handlers
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("help", help_command))
-    application.add_handler(CommandHandler("share", share_story))
     application.add_handler(CommandHandler("myfeedback", my_feedback))
-    application.add_handler(CallbackQueryHandler(handle_feedback, pattern="^feedback_"))
-    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, save_feedback))
+    application.add_handler(story_conv_handler)
+    application.add_handler(feedback_conv_handler)
+
+    # Add error handler
+    application.add_error_handler(error_handler)
 
     # Start the Bot
-    application.run_polling(allowed_updates=Update.ALL_TYPES)
+    logger.info("Starting bot...")
+    application.run_polling()
+
+async def error_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Log the error and send a message to the user."""
+    logger.error(f"Update {update} caused error {context.error}")
+    if update and update.effective_message:
+        await update.effective_message.reply_text(
+            "Произошла ошибка. Пожалуйста, попробуйте позже или свяжитесь с администратором."
+        )
 
 if __name__ == '__main__':
     main() 
