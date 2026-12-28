@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none';base-uri 'none'">
+<title>Грелка · Попробовать за троих</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#fbf6ee;color:#352923;font:16px/1.48 system-ui,-apple-system,sans-serif}main{width:min(100% - 32px,680px);margin:auto;padding:clamp(18px,5vh,60px) 0 25px}header,.line,.option,.roles,.foot,.row{display:flex;align-items:center;gap:10px}header,.line,.foot{justify-content:space-between}.brand{display:flex;align-items:center;gap:13px}.pet{background:#ffdab7;border-radius:23px;width:64px;height:64px;display:grid;place-items:center;font-size:39px;transform:rotate(-6deg)}h1,h2,p{margin:0}h1{font:700 36px/1.08 Georgia,serif;letter-spacing:-1.4px}h2{font:700 clamp(25px,5vw,32px)/1.17 Georgia,serif;letter-spacing:-.7px}button,textarea,select{font:inherit;color:inherit}button,select{cursor:pointer;border:0}button{font-weight:610;border-radius:15px;padding:13px 18px;line-height:1.25;background:#f8eee3}button:hover{filter:brightness(.965)}button:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #27765d;outline-offset:2px}button:disabled{opacity:.47;cursor:default}.primary{background:#aa4026;color:white}.ghost{background:none;padding:8px;color:#8f3e26;font-size:14px}.muted,small{font-size:14px;color:#74655b}.intro{margin:23px 0 18px;font-size:16px;max-width:600px}.roles{background:#efe6db;border-radius:18px;padding:5px;gap:5px}.roles button{flex:1;background:none;padding:13px 3px;white-space:nowrap;font-size:15px}.roles .on{background:white;box-shadow:0 2px 5px #45231a17;color:#8b3019}.card{margin-top:14px;background:#fffefd;border:1px solid #e8dccd;border-radius:24px;box-shadow:0 12px 34px #8053330b;padding:clamp(18px,5vw,30px);display:grid;grid-template-columns:minmax(0,1fr);gap:16px}.eyebrow{font-size:12px;color:#9c492b;font-weight:750;letter-spacing:1.35px;text-transform:uppercase}.pill{font-size:13px;background:#eaf3e8;color:#376748;border-radius:99px;padding:6px 11px;white-space:nowrap}textarea{width:100%;resize:vertical;min-height:108px;border:1px solid #dbcbbd;border-radius:14px;background:#fffcf8;padding:15px;line-height:1.5}.row{flex-wrap:wrap}.row button{flex:1 0 auto;font-size:15px;padding:12px 10px}.option{cursor:pointer;font-size:14px}input{width:18px;height:18px;margin:0;accent-color:#aa4026}.msg,.reply{white-space:pre-wrap;overflow-wrap:anywhere;padding:16px 18px;border-radius:16px 16px 16px 3px;background:#fbefe1}.reply{background:#edf4eb}.reply b{display:block;font-size:14px;color:#3d6548;margin-bottom:5px}.foot{margin:20px 2px 8px;align-items:start;flex-wrap:wrap}.foot select{font-size:14px;font-weight:600;border-radius:10px;background:#efe6db;padding:7px 9px;max-width:100%}select:disabled{color:#695448;opacity:1}details{margin-top:16px;border-top:1px solid #e8dccd;padding:14px 2px;font-size:14px;color:#69594d}summary{cursor:pointer;font-weight:600}details p{margin:10px 0}.flex{flex:1}.full{width:100%}.small{font-size:13px}.split{display:flex;gap:10px;justify-content:space-between;align-items:center;flex-wrap:wrap}.mark{font-size:16px;color:#477558;margin-left:4px}.fresh{color:#ac4027}.note{color:#855031;font-size:14px;line-height:1.5}#view{outline:none}label{display:block}
+@media(max-width:480px){.roles button{font-size:13px}.roles{gap:1px}.pet{width:52px;height:52px;font-size:32px;border-radius:19px}.brand{gap:10px}h1{font-size:31px}.intro{font-size:15px;margin-top:18px}.card{gap:14px}header .ghost{font-size:13px}.foot{gap:8px}.line{gap:6px}.pill{font-size:12px}.row button{font-size:14px}.eyebrow{font-size:11px}}
+</style>
+<main>
+<header><div class="brand"><div class="pet">🦝</div><div><h1>Грелка</h1><p class="muted">ботик-енотик</p></div></div><button id="reset" class="ghost">↻ Заново</button></header>
+<p class="intro" id="guide">Попробуй за троих. Напиши историю, ответь за Аню и Мишу, а потом вернись к автору.</p>
+<nav class="roles" id="roles" aria-label="Тестовые чаты"></nav>
+<section class="card" id="view" tabindex="-1" aria-live="polite"></section>
+<div class="foot"><label class="muted" for="mode">Как приходят ответы</label><select id="mode"><option value="instant">Грелка · сразу с подписью</option><option value="batch">Первое ТЗ · подборкой</option></select></div>
+<details><summary>Что именно я проверяю?</summary>
+<p>Это автономная имитация трёх личных чатов. Имена вымышлены. Данные остаются на этой странице и пропадают при перезагрузке. Никакой связи с Telegram или ИИ.</p>
+<p>В апреле 2025 года в первом ТЗ предлагалось собирать отзывы одной подборкой. В этом демо для такого режима имена скрыты. В выпущенной тогда версии автор истории скрыт, а каждый ответ приходит с именем, как только его отправили.</p>
+<p>Для сравнения нажми «Заново» и переключи режим до отправки истории. В настоящем боте бывает до десяти читателей в первой рассылке. В демо их двое. Для проверки Python-кода запусти demo.py из архива.</p></details>
+<p class="muted small">Демо без сети · Текст никуда не отправляется</p>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), names=["Автор","Аня","Миша"], view=$("view");
+const examples=["Я наконец-то выкатил своего первого бота. И он работает! :-)","Сегодня на встрече растерялся. Можно просто пару добрых слов без советов?","Давно хотел пробежать 5 км. Сегодня получилось!"];
+let role,story,replies,quick,drafts,closed,example,order;
+function reset(){role=0;story="";replies=[null,null,null];quick=false;closed=false;drafts=[examples[0],"",""];example=0;order=[];render()}
+function elem(tag,text,cls="",parent=view){const n=document.createElement(tag);n.className=cls;n.textContent=text;parent.append(n);return n}
+function btn(parent,text,cb,cls=""){let b=elem("button",text,cls,parent);b.onclick=cb;return b}
+function go(r){role=r;render();view.focus({preventScroll:true});if(view.getBoundingClientRect().top<0) $("roles").scrollIntoView()}
+function reply(message){if(closed||role===0||replies[role]!==null)return;replies[role]=message;if(message)order.push(role);closed=replies.slice(1).every(a=>a!==null);go(0)}
+function edit(limit,description){let field=elem("textarea",drafts[role]);field.maxLength=limit;field.placeholder=description;field.setAttribute("aria-label",description);return field}
+function connect(t,b){t.oninput=()=>{drafts[role]=t.value;b.disabled=!t.value.trim()};t.oninput()}
+function render(){
+ const batch=$("mode").value==="batch",count=order.length;
+ $("mode").disabled=!!story;view.replaceChildren();$("roles").replaceChildren();
+ names.forEach((n,i)=>{let suffix=story&&i?(replies[i]!==null?" ✓":closed?"":" •"):i===0&&count&&(!batch||closed)?" ("+count+")":"";
+ let b=btn($("roles"),n+suffix,()=>go(i),i===role?"on":"");b.disabled=!!i&&!story;b.setAttribute("aria-pressed",String(i===role))});
+ let top=elem("div","","line");elem("div",role===0?"Чат автора":"Чат читателя · "+names[role],"eyebrow",top);
+ elem("span",!story?"Локальное демо":closed?"Сбор завершён":batch?"Ждём подборку":"Сразу с подписью","pill",top);
+ if(!story){
+ elem("h2","Чем хочется поделиться?");
+ elem("p","Можешь оставить пример или написать своё. Оба читателя увидят только текст.","muted");
+ const t=edit(2000,"Текст истории");let row=elem("div","","split");
+ btn(row,"Другой пример",()=>{example=(example+1)%examples.length;t.value=examples[example];t.oninput()},"ghost");elem("small","до 2 000 знаков","",row);
+ let lab=elem("label","","option"),ch=elem("input","","",lab);ch.type="checkbox";ch.checked=quick;ch.onchange=()=>quick=ch.checked;elem("span","Разрешить только добрые кнопки","",lab);
+ const send=btn(view,"Показать двум читателям →",()=>{story=t.value.trim();go(1)},"primary");connect(t,send);return}
+ if(role){
+ elem("h2","Анонимная история");elem("div",story,"msg");
+ if(replies[role]!==null||closed){
+ elem("p",replies[role]===null?"Время вышло.":replies[role]?"Твой ответ принят. Спасибо! 🥠":"Ты пропустил эту историю. Автор этого не увидит.","muted");if(replies[role])elem("p",replies[role],"reply");
+ btn(view,"К автору",()=>go(0),"primary");return}
+ elem("p",batch?"Ответ войдёт в подборку без подписи.":"Автор сразу увидит ответ с подписью «"+names[role]+"».","note");
+ let row=elem("div","","row");
+ [["☀️ Лучик","☀️ Лови лучик добра!"],["🐱 Котик","🐱 Котик тобой гордится!"],["🙌 Ура!","🙌 Радуюсь вместе с тобой!"]].forEach(([a,b])=>btn(row,a,()=>reply(b)));
+ if(!quick){const t=edit(300,"Пара добрых слов от себя");const send=btn(view,"Ответить автору",()=>reply(t.value.trim()),"primary");connect(t,send)}
+ btn(view,"Пропустить",()=>reply(""),"ghost");return}
+ elem("h2",closed?"Что получил автор":batch?"Собираем ответы":count?"Енотик принёс ответ!":"История у читателей");
+ elem("div",story,"msg");
+ if(batch&&!closed)elem("p","Бот ждёт остальных. Можно открыть другой чат или проверить, что придёт по таймеру.","muted");
+ else if(count){order.forEach(i=>{let m=elem("div","","reply");elem("b",batch?"Без подписи":names[i],"",m);elem("span",replies[i],"",m)})}
+ else elem("p",closed?"В этот раз ответов не было.":"Здесь появятся ответы. Переключись на читателя, чтобы написать первый.","muted");
+ if(!closed){let next=[1,2].find(i=>replies[i]===null);btn(view,"Открыть чат · "+names[next]+" →",()=>go(next),"primary");
+ btn(view,"Проверить таймаут · +24 часа",()=>{closed=true;go(0)},"ghost")}
+ else{btn(view,"Ещё одна история",reset,"primary")}
+}
+$("reset").onclick=reset;$("mode").onchange=render;reset();
+</script>
+</html>
