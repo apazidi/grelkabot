@@ -1,11 +1,12 @@
 """One SQLite transaction per update. The same handler runs in tests and Telegram."""
 import json
 import logging
-import re
 import time
-from datetime import datetime, timezone
 
+import dialog
+import presentation as ui
 from database import connect
+from presentation import units
 
 
 class ApiError(Exception):
@@ -15,49 +16,6 @@ class ApiError(Exception):
         self.code = code
         self.retry_after = retry_after
         super().__init__(f"Telegram API ({code})")
-
-
-def button(text, action):
-    return {"text": text, "callback_data": action}
-
-
-MENU = [[button("✍️ Поделиться", "share"), button("💌 Мои отзывы", "mine")]]
-QUICK = {"sun": "☀️ Лови лучик добра!", "cat": "🐱 Котик тобой гордится!",
-         "yay": "🙌 Радуюсь вместе с тобой!"}
-HELP = ("🦝 Грелка · ботик-енотик\n\n"
-        "Можно похвастаться, пожаловаться или попросить поддержки. До 10 случайных "
-        "участников увидят текст без твоего имени. Дополнительная рассылка возможна только по твоему выбору. "
-        "Люди сами решают, отвечать ли.\n\n"
-        "/share — поделиться историей\n/myfeedback — мои истории и ответы\n"
-        "/cancel — отменить ввод\n/stop — приостановить получение историй\n"
-        "/start — участвовать снова\n/delete — удалить данные\n\n"
-        "Пропуск не виден автору. Не указывай контакты или чужие личные данные. "
-        "Личные детали могут тебя выдать. Автоматической модерации нет.")
-
-
-def signature_of(source):
-    name = source.get("username", "")
-    if re.fullmatch(r"[A-Za-z0-9_]{1,32}", name):
-        return "@" + name
-    first = " ".join(source.get("first_name", "").split()) or "Участник"
-    return first[:32].replace("@", "＠")
-
-
-def units(s):
-    return len(s.encode('utf-16-le')) // 2
-
-
-def brief(text, n=100):
-    text = " ".join(text.split())
-    return text if len(text) <= n else text[:n].rstrip() + "…"
-
-
-def interval(seconds):
-    if seconds % 3600 == 0:
-        return f"{seconds // 3600} ч"
-    if seconds % 60 == 0:
-        return f"{seconds // 60} мин"
-    return f"{seconds} с"
 
 
 class Bot:
@@ -120,145 +78,87 @@ class Bot:
             if self.allowed and uid not in self.allowed:
                 self.send(uid, "Сейчас идёт закрытый тест. Твой Telegram ID — " + str(uid), kind="denied")
                 return
-            if cb:
-                self.action(uid, cb.get("data", ""))
-            else:
-                self.message(uid, (msg.get("text") or "").strip(), source,
-                             explicit_reply=any(k in msg for k in ("reply_to_message", "external_reply", "quote")))
+            user = self.one("SELECT stage,active FROM users WHERE uid=?", uid)
+            text = (msg.get("text") or "").strip() if not cb else ""
+            decision = dialog.route(
+                user["stage"] if user else "", user["active"] if user else None, text,
+                callback=cb.get("data", "") if cb else None, admin=uid == self.admin,
+                explicit_reply=any(k in msg for k in ("reply_to_message", "external_reply", "quote")))
+            if user and user["active"]:
+                self.sql("UPDATE users SET last_active=? WHERE uid=?", self.now(), uid)
+            self.apply(uid, decision, text, source, update["update_id"])
 
-    def active_user(self, uid):
-        user = self.one("SELECT * FROM users WHERE uid=?", uid)
-        if user is None or not user["active"]:
-            self.send(uid, "Для участия нажми /start. Условия — /help.")
-            return None
-        self.sql("UPDATE users SET last_active=? WHERE uid=?", self.now(), uid)
-        return user
-
-    def mode_note(self):
-        if self.mode == "instant":
-            return ("Ответ сразу придёт автору с подписью. Перед ответом покажу, как ты будешь подписан. "
-                    "Ник или имя беру при /start.")
-        return "В этом режиме бот соберёт ответы без подписей и отправит их одной подборкой."
-
-    def message(self, uid, text, source, *, explicit_reply=False):
-        cmd = text.split(maxsplit=1)[0].split("@")[0].lower() if text.startswith("/") else ""
-        if cmd == "/help":
-            return self.send(uid, HELP + "\n\n" + self.mode_note())
-        if cmd == "/start":
+    def apply(self, uid, decision, text, source, update_id):
+        name, target = decision
+        if name == "help":
+            return self.send(uid, ui.HELP + "\n\n" + ui.mode_note(self.mode))
+        if name == "start":
             self.sql("""INSERT INTO users(uid,last_active,signature) VALUES(?,?,?)
                 ON CONFLICT(uid) DO UPDATE SET active=1,last_active=excluded.last_active,
-                signature=excluded.signature""", uid, self.now(), signature_of(source))
+                signature=excluded.signature""", uid, self.now(), ui.signature_of(source))
             self.clear(uid)
-            return self.send(uid, "🦝 Привет! Я Грелка, ботик-енотик.\n\n"
-                             "Хочешь похвастаться, пожаловаться или просто попросить поддержки? "
-                             "До 10 случайных участников получат твою историю без имени.\n\n"
-                             + self.mode_note() + "\n\nТебе тоже могут прийти истории. "
-                             "Пауза — /stop. Подробнее — /help.", MENU)
-        if cmd == "/delete":
-            if not self.one("SELECT 1 FROM users WHERE uid=?",uid):
-                return self.send(uid, "В базе нет твоего профиля.")
+            return self.send(uid, ui.welcome(self.mode), ui.MENU)
+        if name == "delete":
             self.clear(uid)
-            self.stage(uid, "delete")
-            return self.send(uid, "Удалить профиль, истории и ответы из базы бота? "
-                             "Уже отправленные сообщения останутся в чатах.",
-                             [[button("Удалить мои данные", "erase"), button("Отмена", "cancel")]])
-        if cmd == "/stop":
-            self.pause(uid)
-            return self.send(uid, "Новые истории на паузе. Ответы на твои истории всё ещё могут прийти. "
-                             "Вернуться — /start. Удалить данные — /delete.")
-        if cmd == "/stats" and uid == self.admin:
+            self.stage(uid, f"delete:{update_id}")
+            return self.send(uid, *ui.confirm_delete(update_id))
+        if name == "stats":
             counts = [self.one(q)[0] for q in (
                 "SELECT COUNT(*) FROM users WHERE active=1",
                 "SELECT COUNT(*) FROM stories WHERE state='open'",
                 "SELECT COUNT(*) FROM invitations WHERE state='answered'",
                 "SELECT COUNT(*) FROM outbox WHERE method='sendMessage'")]
-            return self.send(uid, "Участников · {}\nОткрытых историй · {}\nОтветов · {}\nВ очереди · {}".format(*counts))
-        if cmd == "/myfeedback":
+            return self.send(uid, ui.stats(counts))
+        if name == "mine":
             return self.mine(uid)
-        if cmd == "/cancel":
-            self.clear(uid)
-            return self.send(uid, "Ввод отменён.", MENU)
-        user = self.active_user(uid)
-        if not user:
-            return
-        if cmd == "/share":
+        if name == "share":
             return self.begin(uid)
-        if cmd:
-            return self.send(uid, "Такой команды нет. Посмотри /help.", MENU)
-        if not text:
-            return self.send(uid, "Подойдёт сообщение с текстом. Отменить ввод — /cancel.")
-        if explicit_reply:
-            if user["stage"].startswith("reply:"):
-                self.stage(uid)
-            return self.send(uid, "Не могу подтвердить, к какой истории относится ответ. "
-                             "Ничего не отправлено. Нажми «Написать» под нужной историей "
-                             "и пришли текст обычным сообщением.")
-        if user["stage"] == "writing":
+        if name == "draft":
             if units(text) > 2000:
-                return self.send(uid, "Сократи историю до 2 000 знаков и пришли снова.")
+                return self.send(uid, ui.NOTICES["long_story"])
             sid = self.sql("INSERT INTO stories(author,body,created,state,mode) VALUES(?,?,?,'draft',?)",
                            uid, text, self.now(), self.mode).lastrowid
             self.stage(uid, "preview")
-            keys = [[button("Отправить · слова и реакции", f"send:{sid}")],
-                    [button("Только добрые кнопки", f"safe:{sid}")]]
-            if self.mode == "instant" and self.window > 300:
-                keys.append([button("Отправить · ещё 10 при тишине", f"extra:{sid}")])
-            keys.append([button("Отмена", f"cancel:{sid}")])
-            note = ("\n\n«Ещё 10» разрешает один раз показать текст ещё 10 людям, "
-                    "если за 5 минут никто не ответит. Доступны слова и реакции." if len(keys) == 4 else "")
-            return self.send(uid, "Проверь текст. До 10 случайных участников увидят его без твоего имени."
-                             "\n\n" + text + note, keys, sid=sid)
-        if user["stage"].startswith("reply:"):
+            return self.send(uid, *ui.preview(sid, text, self.allow_extra(self.mode)), sid=sid)
+        if name in dialog.DRAFT_ACTIONS:
+            draft = self.one("SELECT * FROM stories WHERE id=? AND author=? AND state='draft'", target, uid)
+            if not draft:
+                return self.send(uid, ui.NOTICES["stale_draft"])
+            if name != "cancel":
+                return self.publish(uid, draft, name)
+        if name == "text":
             if units(text) > 300:
-                return self.send(uid, "Сократи ответ до 300 знаков и пришли ещё раз.")
-            return self.respond(uid, int(user["stage"].split(":")[1]), "text", text)
-        if user["stage"] == "preview":
-            return self.send(uid, "Подтверди отправку кнопкой выше или нажми /cancel.")
-        return self.send(uid, "Чтобы поделиться историей, нажми /share. "
-                         "Чтобы ответить, выбери «Написать» под конкретной историей.", MENU)
+                return self.send(uid, ui.NOTICES["long_reply"])
+            return self.respond(uid, target, name, text)
+        if name in dialog.READER_ACTIONS:
+            return self.respond(uid, target, name)
+        if name == "stop":
+            self.pause(uid)
+        elif name == "erase":
+            self.erase(uid)
+        elif name in ("keep", "cancel_input", "cancel"):
+            self.clear(uid)
+        elif name == "reset_reply":
+            self.stage(uid)
+            name = "unverified"
+        if name in ui.MENU_NOTICES:
+            return self.send(uid, ui.MENU_NOTICES[name], ui.MENU)
+        return self.send(uid, ui.NOTICES[name])
+
+    def allow_extra(self, mode):
+        return mode == "instant" and self.window > 300
 
     def begin(self, uid):
         wait = self.remaining(uid)
         if wait:
-            return self.send(uid, f"Следующую историю можно отправить через {interval(wait)}.")
+            return self.send(uid, ui.cooldown(wait))
         self.clear(uid)
         self.stage(uid, "writing")
-        self.send(uid, "Чем хочется поделиться? Напиши до 2 000 знаков. История уйдёт без подписи. "
-                  "Перед рассылкой покажу текст. Отмена — /cancel.")
+        self.send(uid, ui.NOTICES["writing"])
 
     def remaining(self, uid):
         last = self.one("SELECT last_share FROM users WHERE uid=?", uid)[0]
         return max(0, last + self.cooldown - self.now()) if last is not None else 0
-
-    def action(self, uid, data):
-        if data == "mine":
-            return self.mine(uid)
-        if data in ("erase", "cancel"):
-            if self.one("SELECT 1 FROM users WHERE uid=? AND stage='delete'", uid):
-                if data == "erase":
-                    self.erase(uid)
-                    return self.send(uid, "Данные удалены. Чтобы начать заново, нажми /start.")
-                self.clear(uid)
-                return self.send(uid, "Данные сохранены.")
-            return self.send(uid, "Это подтверждение уже не действует.")
-        if not self.active_user(uid):
-            return
-        if data == "share":
-            return self.begin(uid)
-        match = re.fullmatch(r"(send|safe|extra|cancel|write|sun|cat|yay|skip):([1-9][0-9]{0,17})", data)
-        if not match:
-            return self.send(uid, "Эта кнопка не действует. Помощь — /help.")
-        action, ident = match.groups()
-        sid = int(ident)
-        if action in ("send", "safe", "extra", "cancel"):
-            draft = self.one("SELECT * FROM stories WHERE id=? AND author=? AND state='draft'", sid, uid)
-            if not draft:
-                return self.send(uid, "Этот черновик уже закрыт.")
-            if action == "cancel":
-                self.clear(uid)
-                return self.send(uid, "Черновик удалён.", MENU)
-            return self.publish(uid, draft, action)
-        self.respond(uid, sid, action)
 
     def readers(self, uid, sid):
         return self.sql("""SELECT uid,signature FROM users WHERE active=1 AND uid<>?
@@ -269,91 +169,51 @@ class Bot:
         sid = draft["id"]
         users = self.readers(uid, sid)
         if not users:
-            return self.send(uid, "Пока нет других участников. Черновик сохранён на сутки. "
-                             "Когда кто-нибудь нажмёт /start, повтори отправку с кнопки выше.")
+            return self.send(uid, ui.NOTICES["no_readers"])
         if self.remaining(uid):
-            return self.send(uid, "Дождись окончания паузы и попробуй снова.")
-        extra = self.now() + 300 if action == "extra" and draft["mode"] == "instant" and self.window > 300 else None
+            return self.send(uid, ui.NOTICES["cooldown"])
+        extra = self.now() + 300 if action == "extra" and self.allow_extra(draft["mode"]) else None
         self.sql("""UPDATE stories SET state='open',created=?,deadline=?,quick_only=?,extra_at=?
                     WHERE id=?""", self.now(), self.now()+self.window, action == "safe", extra, sid)
         self.sql("UPDATE users SET stage='',last_share=? WHERE uid=?", self.now(), uid)
         self.invite(self.one("SELECT * FROM stories WHERE id=?", sid), users)
-        delivery = ("Каждый ответ пришлю сразу с подписью." if draft["mode"] == "instant" else
-                    f"Пришлю подборку, когда все ответят или пройдёт {interval(self.window)}.")
-        self.send(uid, f"📨 История №{sid} в очереди на отправку. Участников выбрано — {len(users)}. "
-                  + delivery + " А пока держи плюшевое сердечко ❤️", sid=sid)
+        self.send(uid, ui.published(sid, len(users), draft["mode"], self.window), sid=sid)
 
     def invite(self, story, users):
         sid = story["id"]
-        keys = [[button("☀️ Лучик", f"sun:{sid}"), button("🐱 Котик", f"cat:{sid}"),
-                 button("🙌 Ура!", f"yay:{sid}")]]
-        if not story["quick_only"]:
-            keys.append([button("💬 Написать пару слов", f"write:{sid}")])
-        keys.append([button("Пропустить", f"skip:{sid}")])
+        keys = ui.invitation_keys(sid, story["quick_only"])
         for reader, signature in users:
             self.sql("INSERT INTO invitations(sid,reader,signature) VALUES(?,?,?)", sid, reader, signature)
-            self.send(reader, self.invitation_text(story, signature), keys, sid=sid, kind="invite")
-
-    @staticmethod
-    def invitation_text(story, signature):
-        note = (f"Автор увидит твою подпись — {signature}." if story["mode"] == "instant"
-                else "Ответ уйдёт без подписи.")
-        end = datetime.fromtimestamp(story["deadline"], timezone.utc)
-        return (f"🦝 История №{story['id']}\n\n{story['body']}\n\n"
-                f"Поддержишь? Ответить можно до {end:%d.%m.%Y %H:%M:%S} UTC. {note}")
+            self.send(reader, ui.invitation_text(story, signature), keys, sid=sid, kind="invite")
 
     def respond(self, uid, sid, action, text=None):
         row = self.one("""SELECT s.*,i.state AS status,i.signature FROM stories s JOIN invitations i ON s.id=i.sid
                           WHERE s.id=? AND i.reader=?""", sid, uid)
         if not row or row["state"] != "open" or row["deadline"] <= self.now() or row["status"] != "waiting":
             self.sql("UPDATE users SET stage='' WHERE uid=? AND stage=?", uid, f"reply:{sid}")
-            return self.send(uid, "Эта история уже закрыта или ответ недоступен.")
+            return self.send(uid, ui.NOTICES["unavailable"])
         if action in ("write", "text") and row["quick_only"]:
-            return self.send(uid, "Для этой истории можно выбрать только реакцию.")
+            return self.send(uid, ui.NOTICES["quick_only"])
         if action == "write":
-            current = self.one("SELECT stage FROM users WHERE uid=?", uid)[0]
-            if current in ("writing", "preview", "delete") or current.startswith("reply:") and current != f"reply:{sid}":
-                return self.send(uid, "Заверши текущий ввод или нажми /cancel, затем выбери историю ещё раз.")
             self.stage(uid, f"reply:{sid}")
-            note = (f"Автор сразу получит ответ с подписью {row['signature']}." if row["mode"] == "instant"
-                    else "Ответ уйдёт в подборку без подписи.")
-            return self.send(uid, f"Пара добрых слов к истории №{sid}\n«{brief(row['body'])}»\n\n"
-                             "Напиши до 300 знаков. Без критики и непрошеных советов. "
-                             + note + " Отмена — /cancel.", sid=sid)
+            return self.send(uid, ui.prompt(row), sid=sid)
+        feedback = ui.QUICK.get(action, text)
         skip = action == "skip"
         self.sql("""UPDATE invitations SET state=?,feedback=?,answered_at=?
                     WHERE sid=? AND reader=? AND state='waiting'""",
-                 "skipped" if skip else "answered", QUICK.get(action, text), self.now(), sid, uid)
+                 "skipped" if skip else "answered", feedback, self.now(), sid, uid)
         self.sql("UPDATE users SET stage='' WHERE uid=? AND stage=?", uid, f"reply:{sid}")
         if not skip:
             self.sql("UPDATE stories SET extra_at=NULL WHERE id=? AND extra_at IS NOT NULL", sid)
         if not skip and row["mode"] == "instant":
-            self.send(row["author"], f"🦝 Енотик принёс ответ на историю №{sid}\n"
-                      f"«{brief(row['body'])}»\n\n{QUICK.get(action,text)}\n\n"
-                      f"От кого — {row['signature']}\nВсе ответы — /myfeedback",
-                      sid=sid, kind="instant", by_reader=uid)
-        self.send(uid, "Пропустили. Автор этого не увидит." if skip else
-                  "Спасибо! Держи печеньку 🥠", sid=sid)
+            self.send(row["author"], ui.instant(row, feedback), sid=sid, kind="instant", by_reader=uid)
+        self.send(uid, ui.NOTICES["skip" if skip else "thanks"], sid=sid)
         self.finish(sid)
 
     def render(self, story):
-        lines = []
-        for feedback, name in self.sql("""SELECT feedback,signature FROM invitations WHERE sid=?
-                  AND state='answered' ORDER BY answered_at,reader""", story["id"]):
-            lines.append(feedback + ("  ·  " + name if story["mode"] == "instant" else ""))
-        head = f"История №{story['id']} · «{brief(story['body'])}»"
-        if not lines:
-            return head + ("\n\nСобираю ответы." if story["state"] == "open" else "\n\nОтветов пока нет.")
-        return f"💌 Тебе написали\n{head}\n\n" + "\n\n".join("• " + line for line in lines)
-
-    def send_history(self, uid, row):
-        text = self.render(row)
-        while units(text) > 4000:
-            end = text.rfind("\n\n• ", 0, 2500)
-            end = end if end > 0 else 1800
-            self.send(uid, text[:end], sid=row["id"], kind="history")
-            text = f"История №{row['id']} · продолжение\n" + text[end:].lstrip()
-        self.send(uid, text, sid=row["id"], kind="history")
+        answers = self.sql("""SELECT feedback,signature FROM invitations WHERE sid=?
+                  AND state='answered' ORDER BY answered_at,reader""", story["id"])
+        return ui.render(story, answers)
 
     def finish(self, sid):
         # Only the connection that closes the story can enqueue its batch.
@@ -368,18 +228,19 @@ class Bot:
         self.sql("UPDATE users SET stage='' WHERE stage=?", f"reply:{sid}")
         if story["mode"] == "batch":
             self.send(story["author"], self.render(story),
-                      MENU, sid=sid, kind="batch")
+                      ui.MENU, sid=sid, kind="batch")
 
     def mine(self, uid):
         recent = self.sql("""SELECT * FROM stories WHERE author=? AND state<>'draft'
                             ORDER BY id DESC LIMIT 5""", uid).fetchall()
         if not recent:
-            return self.send(uid, "Историй пока нет. Начни с /share.")
+            return self.send(uid, ui.NOTICES["no_history"])
         for row in reversed(recent):
             if row["state"] == "open" and row["mode"] == "batch":
-                self.send(uid, f"История №{row['id']} · «{brief(row['body'])}»\nСобираю ответы.", sid=row["id"])
+                self.send(uid, ui.render(row, []), sid=row["id"])
             else:
-                self.send_history(uid, row)
+                for page in ui.history_pages(row["id"], self.render(row)):
+                    self.send(uid, page, sid=row["id"], kind="history")
 
     def pause(self, uid):
         self.clear(uid)
@@ -457,7 +318,7 @@ class Bot:
                     with self.db:
                         self.sql("DELETE FROM outbox WHERE id=?", item["id"])
                     continue
-                body["text"] = self.invitation_text(invite, invite["signature"])
+                body["text"] = ui.invitation_text(invite, invite["signature"])
             try:
                 api(item["method"], **body)
             except ApiError as exc:
