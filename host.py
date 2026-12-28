@@ -78,7 +78,7 @@ def application(environ, start_response):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["init", "check", "enable", "tick"])
+    parser.add_argument("command", choices=["init", "check", "enable", "tick", "worker"])
     choice = parser.parse_args().command
     if choice == "init":
         return configure()
@@ -86,7 +86,9 @@ def main():
     if choice == "enable":
         return webhook.enable()
     with webhook.service() as (bot, api):
-        if choice == "tick":
+        if choice == "worker":
+            webhook.worker(bot, api)
+        elif choice == "tick":
             webhook.drain(bot, api)
         else:
             me = api("getMe")
