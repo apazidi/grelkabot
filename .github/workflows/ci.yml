@@ -32,6 +32,13 @@ jobs:
           python3 -c 'import unittest, sys; sys.exit(0 if unittest.defaultTestLoader.discover(".").countTestCases() else "No tests found")'
           python3 -m unittest discover -v
           python3 docs/review/check_2026.py -v
+      - name: Get the unversioned main snapshot for the SQLite migration test
+        uses: actions/checkout@v4
+        with:
+          ref: d08445fe0df8004b998cb742a9fcab98618b3c1d
+          path: .previous-main
+          persist-credentials: false
+      - run: python3 docs/review/check_public.py . .previous-main
       - run: python3 demo.py --auto
       - run: python3 demo.py --auto --batch
       - run: node tests/demo_ui.cjs
