@@ -141,6 +141,7 @@ def bench_queue():
             for _ in range(5):
                 b = Bot(":memory:")
                 try:
+                    b.sql("DROP INDEX IF EXISTS queue_chat")
                     if indexed:
                         b.sql("CREATE INDEX queue_chat ON outbox(uid,id) WHERE kind<>'callback'")
                     with b.db:
@@ -150,6 +151,14 @@ def bench_queue():
                     b.flush(lambda *a, **kw: True, limit=10)
                     times.append(1000 * (time.perf_counter() - start))
                     assert b.one("SELECT count(*) FROM outbox")[0] == n - 10
+                    if n == 1000 and len(times) == 1:
+                        statements = []
+                        b.db.set_trace_callback(statements.append)
+                        b.flush(lambda *a, **kw: True, limit=1)
+                        b.db.set_trace_callback(None)
+                        query = next(q for q in statements if "FROM outbox o" in q)
+                        for row in b.sql("EXPLAIN QUERY PLAN " + query):
+                            print(" ", row[3])
                 finally:
                     b.close()
             print(f"n={n}, index={indexed}, медиана 5 прогонов {statistics.median(times):.2f} мс")

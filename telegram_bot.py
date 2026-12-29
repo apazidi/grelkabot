@@ -83,7 +83,7 @@ def number(name, default, minimum, maximum):
     return int(raw)
 
 
-def open_bot(bot_id):
+def open_bot(bot_id, *, prune_queue=True):
     allowed = [x.strip() for x in os.getenv("ALLOWED_IDS", "").split(",") if x.strip()]
     if not all(x.isdecimal() and int(x) > 0 for x in allowed):
         raise ValueError("ALLOWED_IDS — числовые ID участников через запятую.")
@@ -101,9 +101,10 @@ def open_bot(bot_id):
                 for uid, in bot.sql("SELECT uid FROM users WHERE active=1").fetchall():
                     if uid not in bot.allowed:
                         bot.pause(uid)
-                for uid, in bot.sql("SELECT DISTINCT uid FROM outbox").fetchall():
-                    if uid not in bot.allowed:
-                        bot.sql("DELETE FROM outbox WHERE uid=?", uid)
+                if prune_queue:
+                    for uid, in bot.sql("SELECT DISTINCT uid FROM outbox").fetchall():
+                        if uid not in bot.allowed:
+                            bot.sql("DELETE FROM outbox WHERE uid=? AND kind NOT IN ('callback','denied')", uid)
         return bot
     except Exception:
         bot.close()
