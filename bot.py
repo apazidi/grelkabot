@@ -86,6 +86,24 @@ class Bot:
                 explicit_reply=any(k in msg for k in ("reply_to_message", "external_reply", "quote")))
             if user and user["active"]:
                 self.sql("UPDATE users SET last_active=? WHERE uid=?", self.now(), uid)
+            if user and user["stage"].startswith("reply:"):
+                # Never attach an ambiguous text to a signed reply. For the anonymous
+                # collection mode, reaffirm the original prompt before resuming.
+                if decision.name == "busy":
+                    if self.mode == "instant" or not cb or cb.get("data") == "share":
+                        self.stage(uid)
+                        return self.send(uid, ui.NOTICES["unverified"])
+                    sid = int(user["stage"].split(":")[1])
+                    story = self.one("SELECT * FROM stories WHERE id=?", sid)
+                    if story and story["mode"] == "batch" and story["state"] == "open":
+                        return self.send(uid, "История не переключена. " + ui.prompt(story),
+                                         sid=sid, kind="reprompt")
+                    self.stage(uid)
+                    return self.send(uid, ui.NOTICES["unverified"])
+                if decision.name == "text" and self.one(
+                        "SELECT 1 FROM outbox WHERE uid=? AND kind='reprompt'", uid):
+                    self.stage(uid)
+                    return self.send(uid, ui.NOTICES["unverified"])
             self.apply(uid, decision, text, source, update["update_id"])
 
     def apply(self, uid, decision, text, source, update_id):
@@ -172,7 +190,8 @@ class Bot:
             return self.send(uid, ui.NOTICES["no_readers"])
         if self.remaining(uid):
             return self.send(uid, ui.NOTICES["cooldown"])
-        extra = self.now() + 300 if action == "extra" and self.allow_extra(draft["mode"]) else None
+        # Zero means opted in but no invitation delivered yet.
+        extra = 0 if action == "extra" and self.allow_extra(draft["mode"]) else None
         self.sql("""UPDATE stories SET state='open',created=?,deadline=?,quick_only=?,extra_at=?
                     WHERE id=?""", self.now(), self.now()+self.window, action == "safe", extra, sid)
         self.sql("UPDATE users SET stage='',last_share=? WHERE uid=?", self.now(), uid)
@@ -277,7 +296,7 @@ class Bot:
             now = self.now()
             for sid, in self.sql("SELECT id FROM stories WHERE state='open' AND deadline<=?", now).fetchall():
                 self.finish(sid)
-            extras = self.sql("""SELECT * FROM stories WHERE state='open' AND extra_at<=?
+            extras = self.sql("""SELECT * FROM stories WHERE state='open' AND extra_at>0 AND extra_at<=?
                                AND deadline>?""", now, now).fetchall()
             for row in extras:
                 sid = row["id"]
@@ -343,4 +362,7 @@ class Bot:
                             self.finish(item["sid"])
             else:
                 with self.db:
+                    if item["kind"] == "invite":
+                        self.sql("UPDATE stories SET extra_at=? WHERE id=? AND extra_at=0 AND state='open'",
+                                 self.now() + 300, item["sid"])
                     self.sql("DELETE FROM outbox WHERE id=?", item["id"])

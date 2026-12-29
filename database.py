@@ -61,8 +61,9 @@ def _upgrade_unversioned(db):
         raise ValueError("Неизвестная схема SQLite. Нужна база Грелки из main или новый файл.")
 
     db.execute("CREATE INDEX IF NOT EXISTS queue_chat ON outbox(uid,id) WHERE kind<>'callback'")
-    db.execute("""UPDATE stories SET extra_at=NULL WHERE extra_at IS NOT NULL AND EXISTS
-                  (SELECT 1 FROM invitations WHERE sid=stories.id AND state='answered')""")
+    # Version 0 lost the only evidence of an answer when the reader erased
+    # their profile. Do not re-broadcast those legacy stories on upgrade.
+    db.execute("UPDATE stories SET extra_at=NULL WHERE extra_at IS NOT NULL")
     db.execute("PRAGMA user_version=1")
 
 
