@@ -17,7 +17,6 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from unittest.mock import patch
 
@@ -57,8 +56,16 @@ class TestDelivery(unittest.TestCase):
         self.folder = Path(tmp.name)
         self.key = "T" * 40
         self.seq = 0
-        self.clock = int(time.time())
+        self.clock = 1800000000
         self.sent = []
+
+        # Both the receiver and sender must use the same clock across a second boundary.
+        original_open = webhook.open_bot
+
+        def open_at_clock(*args, **kwargs):
+            bot = original_open(*args, **kwargs)
+            bot.now = lambda: self.clock
+            return bot
 
         def local_api(method, **data):
             if method == "sendMessage":
@@ -71,13 +78,13 @@ class TestDelivery(unittest.TestCase):
         opts = {"BOT_TOKEN": "7:offline", "WEBHOOK_SECRET": self.key,
                 "GRELKA_DATA_DIR": tmp.name, "DELIVERY_MODE": "instant"}
         for ctx in (patch.dict(os.environ, opts, clear=True),
+                    patch.object(webhook, "open_bot", open_at_clock),
                     patch.object(webhook, "Telegram", return_value=local_api)):
             ctx.start()
             self.addCleanup(ctx.stop)
 
     def deliver(self):
         with webhook.service() as (bot, api):
-            bot.now = lambda: self.clock
             webhook.drain(bot, api)
 
     def post(self, uid, text=None, *, button=None, pump=True):
@@ -167,6 +174,7 @@ class TestDelivery(unittest.TestCase):
         self.post(1, "/share")
         self.post(1, story)
         self.sent_before = len(self.sent)
+        self.sent_before_story = len(self.recipients(story))
         self.post(1, button=self.button(1, "ещё 10"), pump=False)
         self.assertEqual(len(self.sent), self.sent_before)
         with webhook.service(receiving=True) as (bot, _):
@@ -176,6 +184,17 @@ class TestDelivery(unittest.TestCase):
         readers = {m["chat_id"] for m in self.sent[self.sent_before:]
                    if m["chat_id"] != 1 and story in m["text"]}
         self.assertEqual(len(readers), 10, f"При первом запуске рассылки получателей {len(readers)}")
+
+        self.clock += 299
+        self.deliver()
+        self.assertEqual(len(self.recipients(story)), self.sent_before_story + 10)
+        self.clock += 1
+        self.deliver()
+        self.deliver()
+        invitations = [m["chat_id"] for m in self.sent[self.sent_before:]
+                       if m["chat_id"] != 1 and story in m["text"]]
+        self.assertEqual(len(invitations), 20)
+        self.assertEqual(len(set(invitations)), 20)
 
     def check_old_database(self, root):
         dbfile = self.folder / "upgrade.sqlite3"

@@ -29,3 +29,15 @@ id_ed25519*
 .idea/
 .vscode/
 .DS_Store
+
+# Linux polling worker runtime files
+/worker.lock
+/public
+/paused
+/status
+/status.part
+/health
+/health.part
+/installed-v1
+/backup-*/
+/config.part

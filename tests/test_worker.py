@@ -1,0 +1,95 @@
+"""Run the hosted Linux worker against a temporary home and a fake Telegram API."""
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+if os.name == "posix":
+    import worker
+
+
+@unittest.skipUnless(os.name == "posix", "Linux polling worker")
+class Worker(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for ctx in (patch.object(worker, "ROOT", self.root), patch.dict(os.environ, {}, clear=True),
+                    patch("os.umask"), patch.object(worker.http, "HTTPSConnection")):
+            mock = ctx.start()
+            self.addCleanup(ctx.stop)
+        self.connection = mock.return_value
+        self.conf = self.root / "config.json"
+        self.conf.write_text(json.dumps({"token": "7:offline", "ids": "1"}))
+        self.conf.chmod(0o600)
+
+    @staticmethod
+    def response(result):
+        reply = Mock(status=200, will_close=False)
+        reply.read.return_value = json.dumps({"ok": True, "result": result}).encode()
+        return reply
+
+    def test_public_poll_replay_reuses_connection_without_logging_content(self):
+        (self.root / "public").touch()
+        event = {"update_id": 101, "message": {"from": {"id": 2, "first_name": "Private"},
+                 "chat": {"type": "private", "id": 2}, "text": "/start", "date": 100}}
+        replies = iter([self.response([event]), self.response({"message_id": 1}),
+                        self.response([event])])
+        def receive():
+            response = next(replies, None)
+            if response is None:
+                (self.root / "paused").touch()
+                return self.response([])
+            return response
+        self.connection.getresponse.side_effect = receive
+        worker.once()
+        self.connection.connect.assert_called_once()
+        self.connection.close.assert_called_once()
+        calls = self.connection.request.call_args_list
+        self.assertEqual([call.args[1].split("/")[-1] for call in calls],
+                         ["getUpdates", "sendMessage", "getUpdates", "getUpdates"])
+        self.assertEqual(json.loads(calls[1].args[2])["chat_id"], 2)
+        self.assertIn("Грелка", json.loads(calls[1].args[2])["text"])
+        self.assertEqual(json.loads(calls[2].args[2])["offset"], 102)
+        health = (self.root / "health").read_text()
+        self.assertIn("getUpdates OK updates=1 lag=", health)
+        for value in ("7:offline", "Private", "/start", "chat_id", "Грелка"):
+            self.assertNotIn(value, health)
+        self.assertTrue((self.root / "status").read_text().endswith(" OK"))
+
+    def test_closed_and_paused_modes(self):
+        with patch.object(worker, "loop") as loop:
+            worker.once()
+            self.assertEqual(loop.call_args.args[0].allowed, {1})
+            (self.root / "paused").touch()
+            worker.once()
+            loop.assert_called_once()
+        self.connection.request.assert_not_called()
+
+    def test_unsafe_config_does_not_start_polling(self):
+        self.conf.chmod(0o644)
+        worker.once()
+        self.connection.request.assert_not_called()
+        self.assertTrue((self.root / "status").read_text().endswith(" ERROR"))
+
+    def test_transient_poll_failure_retries_but_conflict_pauses(self):
+        conflict = Mock(status=409, will_close=True)
+        conflict.read.return_value = b'{"ok": false, "error_code": 409}'
+        self.connection.getresponse.side_effect = [TimeoutError(), conflict]
+        with patch.object(worker.time, "sleep") as sleep:
+            worker.once()
+        sleep.assert_called_once_with(2)
+        self.assertEqual(self.connection.connect.call_count, 2)
+        self.assertTrue((self.root / "paused").is_file())
+        self.assertTrue((self.root / "status").read_text().endswith(" Telegram 409"))
+
+    def test_second_worker_does_not_poll_while_locked(self):
+        with (self.root / "worker.lock").open("a") as lock:
+            worker.fcntl.flock(lock, worker.fcntl.LOCK_EX)
+            with patch.object(worker.time, "monotonic", side_effect=[0, 1, 60]), \
+                    patch.object(worker.time, "sleep") as sleep:
+                worker.once()
+            sleep.assert_called_once_with(0.2)
+        self.connection.request.assert_not_called()
