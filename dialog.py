@@ -73,9 +73,11 @@ def route(stage, active, text, *, callback=None, explicit_reply=False, admin=Fal
         if state == "reply" and re.fullmatch(r"[1-9][0-9]{0,17}", target):
             return Action("text", int(target))
         return Action({"writing": "draft", "preview": "pending_draft"}.get(state, "idle"))
+    if name == "share" and stage == "preview":
+        return Action("resume_draft")
     if name == "share" and state not in ("", "writing"):
         return Action("busy")
-    if name == "write" and stage not in ("", f"reply:{event.target}"):
+    if name == "write" and stage not in ("", "writing", "preview", f"reply:{event.target}"):
         return Action("busy")
     if name in DRAFT_ACTIONS and state != "preview":
         return Action("stale_draft")

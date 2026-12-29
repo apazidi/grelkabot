@@ -131,6 +131,12 @@ class Pilot(Bot):
             if self.remaining(uid):
                 return self.mine(uid)
             return self.send(uid, WELCOME, HOME)
+        if name == "resume_draft":
+            draft = self.draft(uid)
+            if draft:
+                return self.send(uid, *preview(draft), sid=draft["id"])
+            self.stage(uid)
+            return self.send(uid, ui.NOTICES["stale_draft"], HOME)
         if name == "back":
             self.sql("UPDATE users SET stage='' WHERE uid=? AND stage='writing'", uid)
             return self.send(uid, WELCOME, self.menu(uid))
@@ -246,8 +252,8 @@ class Pilot(Bot):
     def feedback_text(row, feedback):
         return f"Тебе ответили на «{ui.brief(row['body'])}»\n\n{feedback}"
 
-    def acknowledge(self, uid, sid, skip):
-        notice = "Пропустили. Автор этого не увидит." if skip else "Спасибо за поддержку! 💛"
+    def acknowledge(self, uid, sid, action):
+        notice = "Пропустили. Автор этого не увидит." if action == "skip" else "Спасибо за поддержку! 💛"
         self.send(uid, notice, self.menu(uid), sid=sid)
 
     def finish(self, sid):

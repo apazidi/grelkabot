@@ -24,6 +24,10 @@ class Bot:
     feedback_text = staticmethod(ui.instant)
     invitation_text = staticmethod(ui.invitation_text)
     invitation_keys = staticmethod(ui.invitation_keys)
+    # A reader can have a private draft while replying to someone else.
+    RESUME = """UPDATE users SET stage=CASE WHEN EXISTS (
+        SELECT 1 FROM stories WHERE author=users.uid AND state='draft'
+        ) THEN 'preview' ELSE '' END """
 
     def __init__(self, path, *, now=time.time, window=86400, cooldown=300,
                  admin=0, allowed=(), retention_days=30, mode="instant"):
@@ -64,7 +68,20 @@ class Bot:
     def stage(self, uid, value=""):
         self.sql("UPDATE users SET stage=? WHERE uid=?", value, uid)
 
+    def draft(self, uid):
+        return self.one("SELECT * FROM stories WHERE author=? AND state='draft'", uid)
+
+    def show_draft(self, uid, draft, notice):
+        self.stage(uid, "preview")
+        text, keys = ui.preview(draft["id"], draft["body"], self.allow_extra(draft["mode"]))
+        self.send(uid, notice + "\n\n" + text, keys, sid=draft["id"])
+
+    def leave_reply(self, uid):
+        self.sql("DELETE FROM outbox WHERE uid=? AND kind='reprompt'", uid)
+        self.sql(self.RESUME + "WHERE uid=? AND stage LIKE 'reply:%'", uid)
+
     def clear(self, uid):
+        self.sql("DELETE FROM outbox WHERE uid=? AND kind='reprompt'", uid)
         self.sql("DELETE FROM stories WHERE state='draft' AND author=?", uid)
         self.stage(uid)
 
@@ -96,22 +113,28 @@ class Bot:
             if user and user["active"]:
                 self.sql("UPDATE users SET last_active=? WHERE uid=?", self.now(), uid)
             if user and user["stage"].startswith("reply:"):
+                if decision.name == "cancel_input" or (decision.name == "busy" and
+                        (not cb or cb.get("data") == "share")):
+                    draft = self.draft(uid)
+                    if draft:
+                        self.leave_reply(uid)
+                        return self.show_draft(uid, draft, "Ответ не отправлен. Вот твой черновик.")
                 # Never attach an ambiguous text to a signed reply. For the anonymous
                 # collection mode, reaffirm the original prompt before resuming.
                 if decision.name == "busy":
                     if self.mode == "instant" or not cb or cb.get("data") == "share":
-                        self.stage(uid)
+                        self.leave_reply(uid)
                         return self.send(uid, ui.NOTICES["unverified"])
                     sid = int(user["stage"].split(":")[1])
                     story = self.one("SELECT * FROM stories WHERE id=?", sid)
                     if story and story["mode"] == "batch" and story["state"] == "open":
                         return self.send(uid, "История не переключена. " + ui.prompt(story),
                                          sid=sid, kind="reprompt")
-                    self.stage(uid)
+                    self.leave_reply(uid)
                     return self.send(uid, ui.NOTICES["unverified"])
                 if decision.name == "text" and self.one(
                         "SELECT 1 FROM outbox WHERE uid=? AND kind='reprompt'", uid):
-                    self.stage(uid)
+                    self.leave_reply(uid)
                     return self.send(uid, ui.NOTICES["unverified"])
             if self.pilot and decision.name in ("idle", "draft", "pending_draft"):
                 if self.contains_contact(msg):
@@ -127,6 +150,10 @@ class Bot:
             self.sql("""INSERT INTO users(uid,last_active,signature) VALUES(?,?,?)
                 ON CONFLICT(uid) DO UPDATE SET active=1,last_active=excluded.last_active,
                 signature=excluded.signature""", uid, self.now(), ui.signature_of(source))
+            draft = self.draft(uid)
+            if draft:
+                self.leave_reply(uid)
+                return self.show_draft(uid, draft, "У тебя остался черновик.")
             self.clear(uid)
             return self.send(uid, ui.welcome(self.mode), ui.MENU)
         if name == "delete":
@@ -144,6 +171,12 @@ class Bot:
             return self.mine(uid)
         if name == "share":
             return self.begin(uid)
+        if name in ("pending_draft", "resume_draft"):
+            draft = self.draft(uid)
+            if draft:
+                return self.show_draft(uid, draft, "Ничего не отправлено. Вот твой черновик.")
+            self.stage(uid)
+            return self.send(uid, ui.NOTICES["stale_draft"], ui.MENU)
         if name == "draft":
             if units(text) > 2000:
                 return self.send(uid, ui.NOTICES["long_story"])
@@ -170,7 +203,7 @@ class Bot:
         elif name in ("keep", "cancel_input", "cancel"):
             self.clear(uid)
         elif name == "reset_reply":
-            self.stage(uid)
+            self.leave_reply(uid)
             name = "unverified"
         if name in ui.MENU_NOTICES:
             return self.send(uid, ui.MENU_NOTICES[name], ui.MENU)
@@ -200,7 +233,7 @@ class Bot:
         sid = draft["id"]
         users = self.readers(uid, sid)
         if not users:
-            return self.send(uid, ui.NOTICES["no_readers"])
+            return self.show_draft(uid, draft, ui.NOTICES["no_readers"])
         if self.remaining(uid):
             return self.send(uid, ui.NOTICES["cooldown"])
         # Zero means opted in but no invitation delivered yet.
@@ -222,28 +255,40 @@ class Bot:
         row = self.one("""SELECT s.*,i.state AS status,i.signature FROM stories s JOIN invitations i ON s.id=i.sid
                           WHERE s.id=? AND i.reader=?""", sid, uid)
         if not row or row["state"] != "open" or row["deadline"] <= self.now() or row["status"] != "waiting":
-            self.sql("UPDATE users SET stage='' WHERE uid=? AND stage=?", uid, f"reply:{sid}")
+            if self.one("SELECT 1 FROM users WHERE uid=? AND stage=?", uid, f"reply:{sid}"):
+                self.leave_reply(uid)
             return self.send(uid, ui.NOTICES["unavailable"])
         if action in ("write", "text") and row["quick_only"]:
             return self.send(uid, ui.NOTICES["quick_only"])
         if action == "write":
+            draft = self.draft(uid)
             self.stage(uid, f"reply:{sid}")
-            return self.send(uid, ui.prompt(row), sid=sid)
+            prefix = "Твой черновик сохранён.\n\n" if draft else ""
+            keys = [[ui.button("Вернуться к черновику", "share")]] if draft else None
+            return self.send(uid, prefix + ui.prompt(row), keys, sid=sid, kind="reprompt")
         feedback = self.quick.get(action, text)
         skip = action == "skip"
         self.sql("""UPDATE invitations SET state=?,feedback=?,answered_at=?
                     WHERE sid=? AND reader=? AND state='waiting'""",
                  "skipped" if skip else "answered", feedback, self.now(), sid, uid)
-        self.sql("UPDATE users SET stage='' WHERE uid=? AND stage=?", uid, f"reply:{sid}")
+        self.sql("DELETE FROM outbox WHERE uid=? AND sid=? AND kind='reprompt'", uid, sid)
+        self.sql(self.RESUME + "WHERE uid=? AND stage=?", uid, f"reply:{sid}")
         if not skip:
             self.sql("UPDATE stories SET extra_at=NULL WHERE id=? AND extra_at IS NOT NULL", sid)
         if not skip and row["mode"] == "instant":
             self.send(row["author"], self.feedback_text(row, feedback), sid=sid, kind="instant", by_reader=uid)
-        self.acknowledge(uid, sid, skip)
+        self.acknowledge(uid, sid, action)
         self.finish(sid)
 
-    def acknowledge(self, uid, sid, skip):
-        self.send(uid, ui.NOTICES["skip" if skip else "thanks"], sid=sid)
+    def acknowledge(self, uid, sid, action):
+        if action == "skip":
+            notice = ui.NOTICES["skip"]
+        elif action == "text":
+            notice = f"Твой текстовый ответ к истории №{sid} принят. Спасибо!"
+        else:
+            notice = f"К истории №{sid} принята реакция «{ui.QUICK[action]}»."
+        keys = [[ui.button("Мой черновик", "share")]] if self.draft(uid) else None
+        self.send(uid, notice, keys, sid=sid)
 
     def render(self, story):
         answers = self.sql("""SELECT feedback,signature FROM invitations WHERE sid=?
@@ -259,8 +304,8 @@ class Bot:
         if not closed.rowcount:
             return
         story = self.one("SELECT * FROM stories WHERE id=?", sid)
-        self.sql("DELETE FROM outbox WHERE kind='invite' AND sid=?", sid)
-        self.sql("UPDATE users SET stage='' WHERE stage=?", f"reply:{sid}")
+        self.sql("DELETE FROM outbox WHERE kind IN ('invite','reprompt') AND sid=?", sid)
+        self.sql(self.RESUME + "WHERE stage=?", f"reply:{sid}")
         if story["mode"] == "batch":
             self.send(story["author"], self.render(story),
                       ui.MENU, sid=sid, kind="batch")
@@ -289,7 +334,7 @@ class Bot:
     def erase(self, uid):
         self.pause(uid)
         self.sql("DELETE FROM outbox WHERE uid=? AND kind<>'callback'", uid)
-        self.sql("""UPDATE users SET stage='' WHERE stage IN
+        self.sql(self.RESUME + """WHERE stage IN
                     (SELECT 'reply:' || id FROM stories WHERE author=?)""", uid)
         self.sql("DELETE FROM outbox WHERE by_reader=?", uid)
         self.sql("DELETE FROM outbox WHERE kind='history' AND sid IN "
@@ -377,6 +422,8 @@ class Bot:
                     if item["kind"] != "callback":
                         if exc.code == 403:
                             self.pause(item["uid"])
+                        elif item["kind"] == "reprompt":
+                            self.leave_reply(item["uid"])
                         elif item["kind"] == "invite":
                             self.sql("UPDATE invitations SET state='skipped' WHERE sid=? AND reader=? "
                                      "AND state='waiting'", item["sid"], item["uid"])
