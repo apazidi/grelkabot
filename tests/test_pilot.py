@@ -55,7 +55,7 @@ class Trial(unittest.TestCase):
         c.restart()
         c.bot.handle(up)
         c.post(2, data="p.sun:1")
-        self.assertEqual(sum("Радуюсь" in e["text"] for e in c.messages(1)), 1)
+        self.assertEqual(sum("Радуюсь" in e["text"] for e in c.messages(1)[1:]), 1)
         self.assertNotIn("Я рядом", str(c.messages(1)))
         self.assertNotIn("user2", str(c.messages(1)))
         self.assertFalse(c.bot.one("SELECT 1 FROM users WHERE signature<>''"))
@@ -177,7 +177,7 @@ class Trial(unittest.TestCase):
             self.click(1, "Удалить")
         c.restart()
         c.flush()
-        self.assertNotIn("Радуюсь", str(c.messages(1)))
+        self.assertNotIn("Радуюсь", str(c.messages(1)[1:]))
         for table in ("invitations", "stories", "reach", "outbox"):
             self.assertFalse(c.bot.one("SELECT 1 FROM " + table))
         self.assertFalse(c.bot.one("PRAGMA foreign_key_check"))
@@ -233,7 +233,7 @@ class Trial(unittest.TestCase):
         self.assertEqual(status, dict(published=3, accepted_by_telegram_for_reader=2,
                          accepted_by_telegram_for_author=1, reports=1, observed_15m=2,
                          replied_in_15m=1, pending=0, retries=0, oldest_overdue_seconds=0,
-                         volunteers_waiting=0))
+                         volunteers_waiting=0, profiles=7, drafts=0, authors=3, respondents=1))
 
     def test_restored_database_preserves_draft_opt_in_and_deduplication(self):
         import sqlite3
@@ -266,3 +266,44 @@ class Trial(unittest.TestCase):
         for item in c.bot.sql("SELECT body FROM outbox"):
             self.assertNotIn("@someone", item[0])
             self.assertNotIn("example.org", item[0])
+
+    def test_start_share_and_return_without_commands(self):
+        c = self.c
+        welcome = c.messages(1)[0]
+        self.assertIn("Радуюсь за тебя", welcome["text"])
+        self.assertEqual([b["callback_data"] for row in welcome["reply_markup"]["inline_keyboard"]
+                          for b in row], ["p.share", "p.read"])
+        self.click(1, "поделиться")
+        self.assertIn("собеседование", c.messages(1)[-1]["text"])
+        self.click(1, "Назад")
+        self.assertEqual(c.messages(1)[-1], welcome)
+        self.click(1, "поделиться")
+        self.publish()
+        self.assertIn("Поддержать", str(c.messages(1)[-1]))
+        self.assertNotIn("/myfeedback", c.messages(1)[-1]["text"])
+        c.post(1, "/start")
+        self.assertIn("ищу", c.messages(1)[-1]["text"])
+        self.click(2, "поддержать")
+        self.click(2, "радуюсь")
+        self.assertIn("Поделиться", str(c.messages(2)[-1]))
+        c.post(1, "/start")
+        self.assertIn("Тебе ответили", c.messages(1)[-1]["text"])
+
+    def test_empty_room_example_stays_private_even_after_a_real_story_arrives(self):
+        c = self.c
+        self.click(2, "поддержать")
+        self.click(2, "на примере")
+        self.assertIn("Пример", c.messages(2)[-1]["text"])
+        demo = c.button(2, "Я рядом")
+        self.assertNotIn("p.sun:", demo)
+        self.assertIsNone(c.bot.one("SELECT 1 FROM ready"))
+        self.assertIsNone(c.bot.one("SELECT 1 FROM stories"))
+        self.publish()
+        self.click(2, "поддержать")
+        count = len(c.messages(1))
+        c.post(2, data=demo)
+        self.assertIn("Никому", c.messages(2)[-1]["text"])
+        self.assertEqual(len(c.messages(1)), count)
+        self.assertIsNone(c.bot.one("SELECT 1 FROM invitations WHERE state='answered'"))
+        self.click(2, "Обнимаю")
+        self.assertIn("Обнимаю", c.messages(1)[-1]["text"])

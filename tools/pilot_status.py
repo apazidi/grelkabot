@@ -1,4 +1,4 @@
-"""Aggregate a short closed trial, without copying texts, user IDs or credentials."""
+"""Aggregate a short trial, without copying texts, user IDs or credentials."""
 from contextlib import closing
 from pathlib import Path
 import json
@@ -23,6 +23,12 @@ def snapshot(path, now):
         totals.update(db.execute("""SELECT count(*) AS pending,
             coalesce(max(0,:now-min(due)),0) AS oldest_overdue_seconds,
             count(CASE WHEN attempts>0 THEN 1 END) AS retries FROM outbox""", {"now": now}).fetchone())
+        totals.update(db.execute("""SELECT
+            (SELECT count(*) FROM users) AS profiles,
+            (SELECT count(*) FROM stories WHERE state='draft') AS drafts,
+            (SELECT count(DISTINCT author) FROM stories WHERE state<>'draft') AS authors,
+            (SELECT count(DISTINCT reader) FROM invitations WHERE state='answered') AS respondents
+            """).fetchone())
         totals["volunteers_waiting"] = db.execute("SELECT count(*) FROM ready WHERE until>?", (now,)).fetchone()[0]
         return totals
 

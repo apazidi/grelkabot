@@ -19,7 +19,7 @@ def parse_callback(data, *, pilot=False):
         if not data.startswith("p."):
             return Action("bad_button")
         data = data[2:]
-    if pilot and data in ("read", "wait", "unwait"):
+    if pilot and data in ("read", "wait", "unwait", "back", "example", "demosun", "democat"):
         return Action(data)
     if data in ("mine", "share", "erase"):
         return Action(data)

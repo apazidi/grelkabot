@@ -96,7 +96,8 @@ def open_bot(bot_id, *, prune_queue=True, pilot=False):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if pilot:
         from pilot import Pilot
-        bot = Pilot(root / f"{bot_id}.pilot.sqlite3", allowed=options["allowed"])
+        bot = Pilot(root / f"{bot_id}.pilot.sqlite3", allowed=options["allowed"],
+                    open_access=pilot == "open" and not allowed)
     else:
         bot = Bot(root / f"{bot_id}.sqlite3", **options)
     try:

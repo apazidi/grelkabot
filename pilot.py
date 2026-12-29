@@ -1,4 +1,4 @@
-"""Closed, opt-in trial. Separate database, same transaction, queue and transport as Bot."""
+"""Opt-in trial. Separate database, same transaction, queue and transport as Bot."""
 import re
 import time
 
@@ -7,16 +7,35 @@ import presentation as ui
 from presentation import button
 
 DAY = 86400
+SHARE = [[button("✍️ Поделиться своей историей", "share")]]
 READ = [[button("💛 Поддержать кого-то", "read")]]
+HOME = SHARE + READ
+STATUS = [[button("Моя история", "mine")]]
 CANCEL_WAIT = [[button("Не присылай", "unwait")]]
-WELCOME = ("🦝 Я Грелка. Здесь люди поддерживают друг друга.\n\n"
-           "Напиши сюда, что случилось. Например, «Сегодня первая смена. Волнуюсь».\n\n"
-           "Сохраню черновик на сутки. Покажу другим, только если нажмёшь «Отправить».\n\n"
-           "Не пиши имён и контактов. О данных — /privacy.")
-HELP = ("Напиши свою историю прямо в чат. Перед отправкой увидишь её ещё раз. "
-        "Участники могут выбрать добрые слова для тебя.\n\n"
-        "Хочешь помочь другому? Нажми «Поддержать кого-то». Придёт одна история, если она есть. "
-        "Нажми на фразу, чтобы отправить её автору без подписи. Можно пропустить или пожаловаться.\n\n"
+ABOUT = "Расскажи, что случилось, или поддержи другого человека. Грелка передаст ваши слова без имён."
+DESCRIPTION = ("Есть чем похвастаться? Или день не задался?\n\n"
+               "Напиши пару слов. Другой человек сможет выбрать для тебя тёплый ответ. "
+               "А ты можешь поддержать кого-то ещё.\n\n"
+               "Нажми «Старт», чтобы попробовать. Это не подписка на рассылку.")
+COMMANDS = [("start", "Начать"), ("share", "Поделиться своей историей"),
+            ("read", "Поддержать кого-то"), ("myfeedback", "Моя история и ответ"),
+            ("help", "Как это работает"), ("privacy", "Кто видит мои данные"),
+            ("cancel", "Отменить ввод"), ("stop", "Перестать получать истории"),
+            ("delete", "Удалить мои данные")]
+WELCOME = ("🦝 В Грелке люди поддерживают друг друга.\n\n"
+           "Ты пишешь «Я наконец-то сдал проект!»\n"
+           "Другой человек выбирает ответ «🙌 Радуюсь за тебя»\n\n"
+           "Напиши прямо сюда, что у тебя случилось. Сначала покажу черновик тебе. "
+           "Другим — только с твоего согласия и без имени.\n\nО данных — /privacy")
+WRITING = ("Чем хочется поделиться? Хватит одной фразы.\n\n"
+           "«Первый раз выступил на конференции!»\n"
+           "«Завтра собеседование. Очень волнуюсь».\n\n"
+           "Напиши своими словами, без имён и контактов. Черновик сохраню на сутки.")
+HELP = ("Напиши историю прямо в чат. Проверь текст и нажми «Отправить». "
+        "За сутки её смогут увидеть до трёх человек. Как только кто-то ответит, "
+        "показ закончится. Ответ может и не прийти.\n\n"
+        "Нажми «Поддержать кого-то», чтобы прочитать одну историю. "
+        "Выбери фразу, и я передам её автору без твоего имени. Можно пропустить или пожаловаться.\n\n"
         "/myfeedback — последняя история и ответ\n/cancel — убрать черновик\n"
         "/stop — перестать получать истории\n/delete — удалить данные\n/privacy — о данных\n\n"
         "Здесь нет дежурного психолога. Если тебе угрожает опасность, обратись в местную экстренную службу.")
@@ -33,8 +52,8 @@ PRIVACY = ("Для обмена историями бот хранит твой 
 def preview(story):
     sid = story["id"]
     return ("Твоя история\n\n" + story["body"] +
-            "\n\nПоказать без твоего имени максимум трём участникам за сутки? "
-            "Они смогут выбрать фразу поддержки. Ответа может не быть. "
+            "\n\nПоказать без твоего имени максимум трём людям за сутки? "
+            "Если кто-то выберет фразу поддержки, ответ придёт сюда.\n\n"
             "Чтобы исправить текст, пришли его заново.",
             [[button("Отправить", f"send:{sid}"), button("Отмена", f"cancel:{sid}")]])
 
@@ -47,8 +66,8 @@ class Pilot(Bot):
     pilot = True
     quick = {"sun": "❤️ Я рядом", "yay": "🙌 Радуюсь за тебя", "cat": "🫂 Обнимаю"}
 
-    def __init__(self, path, *, allowed, now=time.time):
-        if not allowed:
+    def __init__(self, path, *, allowed, now=time.time, open_access=False):
+        if not allowed and not open_access:
             raise ValueError("Для пилота обязателен закрытый список.")
         super().__init__(path, allowed=allowed, retention_days=1, cooldown=DAY, now=now)
         try:
@@ -79,16 +98,29 @@ class Pilot(Bot):
 
     def send(self, uid, text, keys=None, **kwargs):
         # Independent databases can reuse numeric IDs. No button should cross versions.
+        if kwargs.get("kind") == "instant":
+            keys = READ
         if keys:
             keys = [[button(b["text"], "p." + b["callback_data"]) for b in row] for row in keys]
         super().send(uid, text, keys, **kwargs)
+
+    def menu(self, uid):
+        return STATUS + READ if self.remaining(uid) else HOME
+
+    def begin(self, uid):
+        if self.remaining(uid):
+            return self.send(uid, "Можно поделиться одной историей в сутки. "
+                             "Пока можно поддержать кого-то ещё.", self.menu(uid))
+        self.stage(uid, "writing")
+        self.send(uid, WRITING, [[button("Назад", "back")]])
 
     def apply(self, uid, decision, text, source, update_id):
         name, sid = decision
         if name == "privacy":
             return self.send(uid, PRIVACY)
         if name in ("help", "unknown"):
-            return self.send(uid, HELP, READ)
+            active = self.one("SELECT 1 FROM users WHERE uid=? AND active=1", uid)
+            return self.send(uid, HELP, self.menu(uid) if active else None)
         if name == "start":
             self.sql("""INSERT INTO users(uid,last_active,signature) VALUES(?,?,'')
                 ON CONFLICT(uid) DO UPDATE SET active=1,last_active=excluded.last_active""", uid, self.now())
@@ -96,24 +128,38 @@ class Pilot(Bot):
             if draft and draft["created"] + DAY > self.now():
                 return self.send(uid, *preview(draft), sid=draft["id"])
             self.clear(uid)
-            return self.send(uid, WELCOME, READ)
+            if self.remaining(uid):
+                return self.mine(uid)
+            return self.send(uid, WELCOME, HOME)
+        if name == "back":
+            self.sql("UPDATE users SET stage='' WHERE uid=? AND stage='writing'", uid)
+            return self.send(uid, WELCOME, self.menu(uid))
+        if name == "example":
+            return self.send(uid, "Пример. Представь, что кто-то написал тебе\n\n"
+                             "«Завтра первый день на новой работе. Страшновато».\n\n"
+                             "Попробуй выбрать ответ. Этот пример видишь только ты.",
+                             [[button(self.quick[k], "demo" + k)] for k in ("sun", "cat")])
+        if name in ("demosun", "democat"):
+            return self.send(uid, f"В этом примере человек получил бы «{self.quick[name[4:]]}». "
+                             "Никому ничего не отправлял. Теперь можно попробовать по-настоящему.",
+                             self.menu(uid))
         if name == "stop":
             self.pause(uid)
             return self.send(uid, "Больше не пришлю чужих историй. Ответы на твою ещё могут прийти. "
                              "Вернуться — /start. Удалить данные — /delete.")
         if name == "unwait":
             self.sql("DELETE FROM ready WHERE uid=?", uid)
-            return self.send(uid, "Ожидание отменено.", READ)
+            return self.send(uid, "Ожидание отменено.", self.menu(uid))
         if name in ("read", "wait"):
             return self.read(uid, wait=name == "wait")
         if name in ("idle", "pending_draft", "draft"):
             if ui.units(text) > 2000:
                 return self.send(uid, ui.NOTICES["long_story"])
-            if self.waiting(uid) and name == "idle":
-                return self.send(uid, "Для ответа выбери фразу под историей. "
-                                 "Чтобы написать свою историю, нажми /share.")
+            if self.waiting(uid) and name != "draft":
+                return self.send(uid, "Текст никому не отправлен. Ответить человеку можно только "
+                                 "кнопкой под его историей.", self.menu(uid))
             if self.remaining(uid):
-                return self.send(uid, "Можно поделиться одной историей в сутки. Ответы — /myfeedback.", READ)
+                return self.begin(uid)
             self.clear(uid)
             sid = self.sql("""INSERT INTO stories(author,body,created,state,mode,quick_only)
                               VALUES(?,?,?,'draft','instant',1)""", uid, text, self.now()).lastrowid
@@ -130,7 +176,7 @@ class Pilot(Bot):
                     "SELECT 1 FROM stories WHERE author=? AND state='draft' AND id=?", uid, sid):
                 return self.send(uid, ui.NOTICES["stale_draft"])
             self.clear(uid)
-            return self.send(uid, "Отменено. Можешь написать новую историю прямо сюда.", READ)
+            return self.send(uid, "Отменено.", self.menu(uid))
         return super().apply(uid, decision, text, source, update_id)
 
     def publish(self, uid, draft, action):
@@ -144,8 +190,9 @@ class Pilot(Bot):
                  self.now(), self.now() + DAY, sid)
         self.sql("INSERT INTO reach(sid) VALUES(?)", sid)
         self.sql("UPDATE users SET stage='',last_share=? WHERE uid=?", self.now(), uid)
-        self.send(uid, "Буду искать читателя в течение суток. Если кто-то откликнется, "
-                  "я пришлю ответ сюда. Проверить — /myfeedback.", withdraw_key(sid), sid=sid)
+        self.send(uid, "Историю принял. Если в течение суток кто-то откликнется, "
+                  "ответ придёт сюда. Пока ждёшь, можешь поддержать другого человека.",
+                  READ + withdraw_key(sid), sid=sid)
         self.match()
 
     def waiting(self, uid):
@@ -160,8 +207,10 @@ class Pilot(Bot):
         if self.offer(uid):
             return
         if not wait:
-            return self.send(uid, "Сейчас нет историй. Прислать одну, если появится в течение суток?",
-                             [[button("Да, пришли одну", "wait")]])
+            return self.send(uid, "Пока нет историй для тебя. Прислать одну, если появится за сутки? "
+                             "А пока можно попробовать на примере.",
+                             [[button("Да, пришли одну", "wait")],
+                              [button("Попробовать на примере", "example")]])
         self.sql("INSERT OR REPLACE INTO ready VALUES(?,?)", uid, self.now() + DAY)
         self.send(uid, "Пришлю одну историю, если она появится в течение суток.", CANCEL_WAIT)
 
@@ -199,7 +248,7 @@ class Pilot(Bot):
 
     def acknowledge(self, uid, sid, skip):
         notice = "Пропустили. Автор этого не увидит." if skip else "Спасибо за поддержку! 💛"
-        self.send(uid, notice, READ, sid=sid)
+        self.send(uid, notice, self.menu(uid), sid=sid)
 
     def finish(self, sid):
         # All offers stop after the first response. A skip frees the next slot immediately.
@@ -231,21 +280,24 @@ class Pilot(Bot):
                 return self.send(uid, ui.NOTICES["unavailable"])
             notice = "Показ остановлен. Уже доставленные сообщения останутся в чатах."
         self.close_story(sid)
-        self.send(uid, notice, READ)
+        self.send(uid, notice, self.menu(uid))
 
     def mine(self, uid):
+        if not self.one("SELECT 1 FROM users WHERE uid=?", uid):
+            return self.send(uid, "Чтобы начать, нажми /start.")
         story = self.one("""SELECT s.*,r.first_invite FROM stories s JOIN reach r ON s.id=r.sid
                        WHERE s.author=? ORDER BY s.id DESC LIMIT 1""", uid)
         if not story:
-            return self.send(uid, "Историй пока нет. Напиши свою прямо сюда.", READ)
+            return self.send(uid, "Историй пока нет. Напиши свою прямо сюда.", HOME)
         sid = story["id"]
         reply = self.one("SELECT feedback FROM invitations WHERE sid=? AND state='answered'", sid)
         if reply:
-            return self.send(uid, self.feedback_text(story, reply[0]), sid=sid, kind="history")
+            return self.send(uid, self.feedback_text(story, reply[0]), READ if self.remaining(uid) else HOME,
+                             sid=sid, kind="history")
         if story["state"] == "open":
             status = "История отправлена. Жду отклика." if story["first_invite"] else "Пока ищу читателя."
-            return self.send(uid, status, withdraw_key(sid), sid=sid)
-        self.send(uid, "Показ завершён. Ответов нет.", READ)
+            return self.send(uid, status, READ + withdraw_key(sid), sid=sid)
+        self.send(uid, "Показ завершён. Ответов нет.", READ if self.remaining(uid) else HOME)
 
     def pause(self, uid):
         self.sql("DELETE FROM ready WHERE uid=?", uid)

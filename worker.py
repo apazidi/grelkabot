@@ -1,4 +1,4 @@
-"""Time-bounded Telegram polling for one private pilot. No web server integration."""
+"""Time-bounded Telegram polling for a single bot. No web server integration."""
 import fcntl
 import json
 import os
@@ -96,8 +96,8 @@ def config():
     data = json.loads(cfg.read_text(encoding="utf-8"))
     if not re.fullmatch(r"[1-9][0-9]{0,15}(,[1-9][0-9]{0,15})*", data["ids"]):
         raise ValueError("closed group required")
-    if type(data.get("pilot", False)) is not bool:
-        raise ValueError("pilot must be boolean")
+    if type(data.get("pilot", False)) is not bool and data["pilot"] != "open":
+        raise ValueError("pilot must be boolean or open")
     return data
 
 
@@ -196,7 +196,7 @@ def once():
             api.deadline = deadline
             public = (ROOT / "public").is_file()
             pilot = data.get("pilot", False)
-            if pilot and public:
+            if pilot is True and public:
                 raise ValueError("pilot requires closed access")
             os.environ["ALLOWED_IDS"] = "" if public else data["ids"]
             os.environ["GRELKA_DATA_DIR"] = str(ROOT / "data")
@@ -217,5 +217,38 @@ def once():
             status("ERROR")
 
 
+def set_profile(api):
+    """Explicit one-off setup. Never write Telegram profile settings from cron."""
+    from pilot import ABOUT, DESCRIPTION, COMMANDS
+    commands = [dict(command=cmd, description=desc) for cmd, desc in COMMANDS]
+    for lang in ("", "ru"):
+        for key, value, field in (("Description", DESCRIPTION, "description"),
+                                  ("ShortDescription", ABOUT, "short_description"),
+                                  ("Commands", commands, "commands")):
+            api("setMy" + key, language_code=lang, **{field: value})
+            state = api("getMy" + key, language_code=lang)
+            actual = state if key == "Commands" else state[field]
+            if actual != value:
+                raise ValueError(f"Проверь поле {key} в Telegram.")
+
+
+def profile():
+    os.umask(0o077)
+    data = config()
+    if not data.get("pilot") or ROOT.stat().st_mode & 0o077:
+        raise ValueError("Нужна приватная установка пилота.")
+    api = Link(data["token"])
+    try:
+        set_profile(api)
+    finally:
+        api.close()
+
+
 if __name__ == "__main__":
-    once()
+    if len(sys.argv) == 1:
+        once()
+    elif sys.argv[1:] == ["profile"]:
+        profile()
+        print("Карточка и команды пилота проверены.")
+    else:
+        sys.exit("worker.py [profile]")

@@ -149,3 +149,44 @@ class Worker(unittest.TestCase):
         api.assert_called_once()
         self.assertEqual(reopened.one("SELECT count(*) FROM outbox")[0], 1)
         self.assertTrue((self.root / "status").read_text().endswith(" Telegram 429"))
+
+    def test_open_pilot_needs_both_explicit_mode_and_public_flag(self):
+        cfg = json.loads(self.conf.read_text())
+        self.conf.write_text(json.dumps(dict(cfg, pilot="open")))
+        with patch.object(worker, "loop") as loop:
+            worker.once()
+            self.assertTrue(loop.call_args.args[0].pilot)
+            self.assertEqual(loop.call_args.args[0].allowed, {1})
+            (self.root / "public").touch()
+            worker.once()
+            self.assertTrue(loop.call_args.args[0].pilot)
+            self.assertEqual(loop.call_args.args[0].allowed, set())
+            (self.root / "public").unlink()
+            worker.once()
+            self.assertEqual(loop.call_args.args[0].allowed, {1})
+        self.connection.request.assert_not_called()
+
+    def test_explicit_profile_writes_and_verifies_both_locales(self):
+        fields = {}
+        def api(method, language_code, **kwargs):
+            key = (method[3:], language_code)
+            if method.startswith("set"):
+                fields[key] = kwargs if "commands" not in kwargs else kwargs["commands"]
+                return True
+            return fields[key]
+        worker.set_profile(api)
+        self.assertEqual(len(fields), 6)
+        self.assertIn("Старт", fields["MyDescription", "ru"]["description"])
+        self.assertLessEqual(len(fields["MyShortDescription", ""]["short_description"]), 120)
+        self.assertIn("read", {c["command"] for c in fields["MyCommands", "ru"]})
+        with self.assertRaises(ValueError):
+            worker.set_profile(lambda *a, **kw: {"description":"old"})
+
+    def test_mixed_trial_spread_and_burst_deliver_to_correct_authors(self):
+        from tools.pilot_drill import journey
+        for interval in (6, 0):
+            with self.subTest(interval=interval), tempfile.TemporaryDirectory() as home:
+                p95, last, replies = journey(Path(home), interval)
+                self.assertEqual(replies, 20)
+                self.assertLessEqual(p95, last)
+                self.assertLess(last, 30 if not interval else 5)
