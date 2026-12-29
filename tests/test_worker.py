@@ -93,3 +93,100 @@ class Worker(unittest.TestCase):
                 worker.once()
             sleep.assert_called_once_with(0.2)
         self.connection.request.assert_not_called()
+
+    def test_pilot_isolated_and_public_flag_is_rejected(self):
+        cfg = json.loads(self.conf.read_text())
+        cfg.update(pilot=True, ids="1,2")
+        self.conf.write_text(json.dumps(cfg))
+        with patch.object(worker, "loop") as loop:
+            worker.once()
+            trial = loop.call_args.args[0]
+            self.assertTrue(trial.pilot)
+            self.assertEqual(trial.allowed, {1, 2})
+            self.assertTrue((self.root / "data/7.pilot.sqlite3").is_file())
+            self.assertFalse((self.root / "data/7.sqlite3").exists())
+            (self.root / "public").touch()
+            worker.once()
+            self.assertTrue((self.root / "status").read_text().endswith(" ERROR"))
+            loop.assert_called_once()
+            self.conf.write_text(json.dumps(dict(cfg, pilot="false")))
+            worker.once()
+            loop.assert_called_once()
+
+    def test_backlog_short_poll_and_stop_between_sends(self):
+        from bot import Bot
+        bot = Bot(":memory:")
+        self.addCleanup(bot.close)
+        with bot.db:
+            for uid in range(30):
+                bot.send(uid, "test")
+        calls = []
+        def api(method, **args):
+            calls.append(method)
+            if method == "getUpdates":
+                self.assertEqual(args["timeout"], 0)
+                return []
+            if len(calls) == 14:
+                (self.root / "paused").touch()
+        worker.loop(bot, api)
+        self.assertEqual(calls.count("getUpdates"), 1)
+        self.assertEqual(bot.one("SELECT count(*) FROM outbox")[0], 17)
+
+    def test_retry_after_survives_cron_even_for_callback(self):
+        from bot import Bot
+        path = self.root / "tmp.db"
+        bot = Bot(path)
+        with bot.db:
+            bot.queue(1, "answerCallbackQuery", {"callback_query_id":"test"}, kind="callback")
+            bot.send(2, "test")
+        api = Mock(deadline=None, side_effect=worker.ApiError(429, 90))
+        with self.assertLogs(level="WARNING"):
+            worker.loop(bot, api)
+        bot.close()
+        reopened = Bot(path)
+        self.addCleanup(reopened.close)
+        worker.loop(reopened, api)
+        api.assert_called_once()
+        self.assertEqual(reopened.one("SELECT count(*) FROM outbox")[0], 1)
+        self.assertTrue((self.root / "status").read_text().endswith(" Telegram 429"))
+
+    def test_open_pilot_needs_both_explicit_mode_and_public_flag(self):
+        cfg = json.loads(self.conf.read_text())
+        self.conf.write_text(json.dumps(dict(cfg, pilot="open")))
+        with patch.object(worker, "loop") as loop:
+            worker.once()
+            self.assertTrue(loop.call_args.args[0].pilot)
+            self.assertEqual(loop.call_args.args[0].allowed, {1})
+            (self.root / "public").touch()
+            worker.once()
+            self.assertTrue(loop.call_args.args[0].pilot)
+            self.assertEqual(loop.call_args.args[0].allowed, set())
+            (self.root / "public").unlink()
+            worker.once()
+            self.assertEqual(loop.call_args.args[0].allowed, {1})
+        self.connection.request.assert_not_called()
+
+    def test_explicit_profile_writes_and_verifies_both_locales(self):
+        fields = {}
+        def api(method, language_code, **kwargs):
+            key = (method[3:], language_code)
+            if method.startswith("set"):
+                fields[key] = kwargs if "commands" not in kwargs else kwargs["commands"]
+                return True
+            return fields[key]
+        worker.set_profile(api)
+        self.assertEqual(len(fields), 6)
+        self.assertIn("Старт", fields["MyDescription", "ru"]["description"])
+        self.assertLessEqual(len(fields["MyShortDescription", ""]["short_description"]), 120)
+        self.assertIn("read", {c["command"] for c in fields["MyCommands", "ru"]})
+        with self.assertRaises(ValueError):
+            worker.set_profile(lambda *a, **kw: {"description":"old"})
+
+    def test_mixed_trial_spread_and_burst_deliver_to_correct_authors(self):
+        from tools.pilot_drill import journey
+        for interval in (6, 0):
+            with self.subTest(interval=interval), tempfile.TemporaryDirectory() as home:
+                p95, last, replies = journey(Path(home), interval)
+                self.assertEqual(replies, 20)
+                self.assertLessEqual(p95, last)
+                self.assertLess(last, 30 if not interval else 5)

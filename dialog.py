@@ -14,7 +14,13 @@ COMMANDS = {"/help": "help", "/start": "start", "/stop": "stop", "/myfeedback": 
             "/share": "share", "/delete": "delete", "/cancel": "cancel_input"}
 
 
-def parse_callback(data):
+def parse_callback(data, *, pilot=False):
+    if pilot:
+        if not data.startswith("p."):
+            return Action("bad_button")
+        data = data[2:]
+    if pilot and data in ("read", "wait", "unwait", "back", "example", "demosun", "democat"):
+        return Action(data)
     if data in ("mine", "share", "erase"):
         return Action(data)
     if data == "cancel":  # legacy deletion keyboard
@@ -22,25 +28,30 @@ def parse_callback(data):
     match = re.fullmatch(r"([a-z]+):([1-9][0-9]{0,17}|0)", data)
     if match:
         name, number = match.groups()
+        if pilot and name in ("withdraw", "report") and number != "0":
+            return Action(name, int(number))
         if name in ("erase", "keep") or (number != "0" and name in DRAFT_ACTIONS | READER_ACTIONS):
             return Action(name, int(number))
     return Action("bad_button")
 
 
-def route(stage, active, text, *, callback=None, explicit_reply=False, admin=False):
+def route(stage, active, text, *, callback=None, explicit_reply=False, admin=False, pilot=False):
     """active=None means unregistered. Only an explicit selection may start a signed reply."""
     if callback is not None:
-        event = parse_callback(callback)
+        event = parse_callback(callback, pilot=pilot)
     elif text.startswith("/"):
         cmd = text.split(maxsplit=1)[0].split("@")[0].lower()
-        event = Action("stats" if cmd == "/stats" and admin else COMMANDS.get(cmd, "unknown"))
+        if pilot and cmd in ("/read", "/privacy"):
+            event = Action(cmd[1:])
+        else:
+            event = Action("stats" if cmd == "/stats" and admin else COMMANDS.get(cmd, "unknown"))
     elif explicit_reply:
         event = Action("unverified")
     else:
         event = Action("input" if text else "empty")
 
     name = event.name
-    if name in ("help", "start", "stop", "stats", "mine"):
+    if name in ("help", "start", "stop", "stats", "mine", "privacy"):
         return event
     if name == "delete":
         return event if active is not None else Action("no_profile")
@@ -48,7 +59,7 @@ def route(stage, active, text, *, callback=None, explicit_reply=False, admin=Fal
         # Unnumbered buttons are valid solely for the pre-upgrade pending request.
         expected = "delete" if event.target is None else f"delete:{event.target}"
         return event if stage == expected else Action("stale_confirmation")
-    if name == "cancel_input" and active is not None:
+    if name in ("cancel_input", "withdraw", "report") and active is not None:
         return event
     if not active:
         return Action("inactive")
