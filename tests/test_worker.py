@@ -93,3 +93,59 @@ class Worker(unittest.TestCase):
                 worker.once()
             sleep.assert_called_once_with(0.2)
         self.connection.request.assert_not_called()
+
+    def test_pilot_isolated_and_public_flag_is_rejected(self):
+        cfg = json.loads(self.conf.read_text())
+        cfg.update(pilot=True, ids="1,2")
+        self.conf.write_text(json.dumps(cfg))
+        with patch.object(worker, "loop") as loop:
+            worker.once()
+            trial = loop.call_args.args[0]
+            self.assertTrue(trial.pilot)
+            self.assertEqual(trial.allowed, {1, 2})
+            self.assertTrue((self.root / "data/7.pilot.sqlite3").is_file())
+            self.assertFalse((self.root / "data/7.sqlite3").exists())
+            (self.root / "public").touch()
+            worker.once()
+            self.assertTrue((self.root / "status").read_text().endswith(" ERROR"))
+            loop.assert_called_once()
+            self.conf.write_text(json.dumps(dict(cfg, pilot="false")))
+            worker.once()
+            loop.assert_called_once()
+
+    def test_backlog_short_poll_and_stop_between_sends(self):
+        from bot import Bot
+        bot = Bot(":memory:")
+        self.addCleanup(bot.close)
+        with bot.db:
+            for uid in range(30):
+                bot.send(uid, "test")
+        calls = []
+        def api(method, **args):
+            calls.append(method)
+            if method == "getUpdates":
+                self.assertEqual(args["timeout"], 0)
+                return []
+            if len(calls) == 14:
+                (self.root / "paused").touch()
+        worker.loop(bot, api)
+        self.assertEqual(calls.count("getUpdates"), 1)
+        self.assertEqual(bot.one("SELECT count(*) FROM outbox")[0], 17)
+
+    def test_retry_after_survives_cron_even_for_callback(self):
+        from bot import Bot
+        path = self.root / "tmp.db"
+        bot = Bot(path)
+        with bot.db:
+            bot.queue(1, "answerCallbackQuery", {"callback_query_id":"test"}, kind="callback")
+            bot.send(2, "test")
+        api = Mock(deadline=None, side_effect=worker.ApiError(429, 90))
+        with self.assertLogs(level="WARNING"):
+            worker.loop(bot, api)
+        bot.close()
+        reopened = Bot(path)
+        self.addCleanup(reopened.close)
+        worker.loop(reopened, api)
+        api.assert_called_once()
+        self.assertEqual(reopened.one("SELECT count(*) FROM outbox")[0], 1)
+        self.assertTrue((self.root / "status").read_text().endswith(" Telegram 429"))

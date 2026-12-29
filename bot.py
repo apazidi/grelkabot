@@ -19,12 +19,21 @@ class ApiError(Exception):
 
 
 class Bot:
+    pilot = False
+    quick = ui.QUICK
+    feedback_text = staticmethod(ui.instant)
+    invitation_text = staticmethod(ui.invitation_text)
+    invitation_keys = staticmethod(ui.invitation_keys)
+
     def __init__(self, path, *, now=time.time, window=86400, cooldown=300,
                  admin=0, allowed=(), retention_days=30, mode="instant"):
         if mode not in ("batch", "instant"):
             raise ValueError("DELIVERY_MODE должен быть instant или batch.")
         self.mode = mode
         self.db = connect(path)
+        if not self.pilot and self.one("SELECT 1 FROM meta WHERE name='pilot'"):
+            self.db.close()
+            raise ValueError("Нельзя открыть базу пилота в обычном режиме.")
         self.now = lambda: int(now())
         self.window = window
         self.cooldown = cooldown
@@ -82,7 +91,7 @@ class Bot:
             text = (msg.get("text") or "").strip() if not cb else ""
             decision = dialog.route(
                 user["stage"] if user else "", user["active"] if user else None, text,
-                callback=cb.get("data", "") if cb else None, admin=uid == self.admin,
+                callback=cb.get("data", "") if cb else None, admin=uid == self.admin, pilot=self.pilot,
                 explicit_reply=any(k in msg for k in ("reply_to_message", "external_reply", "quote")))
             if user and user["active"]:
                 self.sql("UPDATE users SET last_active=? WHERE uid=?", self.now(), uid)
@@ -104,6 +113,10 @@ class Bot:
                         "SELECT 1 FROM outbox WHERE uid=? AND kind='reprompt'", uid):
                     self.stage(uid)
                     return self.send(uid, ui.NOTICES["unverified"])
+            if self.pilot and decision.name in ("idle", "draft", "pending_draft"):
+                if self.contains_contact(msg):
+                    return self.send(uid, "Убери контакты, ссылки и пересланные сообщения. "
+                                     "Напиши историю своими словами. Этот текст не сохранён.")
             self.apply(uid, decision, text, source, update["update_id"])
 
     def apply(self, uid, decision, text, source, update_id):
@@ -200,10 +213,10 @@ class Bot:
 
     def invite(self, story, users):
         sid = story["id"]
-        keys = ui.invitation_keys(sid, story["quick_only"])
+        keys = self.invitation_keys(sid, story["quick_only"])
         for reader, signature in users:
             self.sql("INSERT INTO invitations(sid,reader,signature) VALUES(?,?,?)", sid, reader, signature)
-            self.send(reader, ui.invitation_text(story, signature), keys, sid=sid, kind="invite")
+            self.send(reader, self.invitation_text(story, signature), keys, sid=sid, kind="invite")
 
     def respond(self, uid, sid, action, text=None):
         row = self.one("""SELECT s.*,i.state AS status,i.signature FROM stories s JOIN invitations i ON s.id=i.sid
@@ -216,7 +229,7 @@ class Bot:
         if action == "write":
             self.stage(uid, f"reply:{sid}")
             return self.send(uid, ui.prompt(row), sid=sid)
-        feedback = ui.QUICK.get(action, text)
+        feedback = self.quick.get(action, text)
         skip = action == "skip"
         self.sql("""UPDATE invitations SET state=?,feedback=?,answered_at=?
                     WHERE sid=? AND reader=? AND state='waiting'""",
@@ -225,9 +238,12 @@ class Bot:
         if not skip:
             self.sql("UPDATE stories SET extra_at=NULL WHERE id=? AND extra_at IS NOT NULL", sid)
         if not skip and row["mode"] == "instant":
-            self.send(row["author"], ui.instant(row, feedback), sid=sid, kind="instant", by_reader=uid)
-        self.send(uid, ui.NOTICES["skip" if skip else "thanks"], sid=sid)
+            self.send(row["author"], self.feedback_text(row, feedback), sid=sid, kind="instant", by_reader=uid)
+        self.acknowledge(uid, sid, skip)
         self.finish(sid)
+
+    def acknowledge(self, uid, sid, skip):
+        self.send(uid, ui.NOTICES["skip" if skip else "thanks"], sid=sid)
 
     def render(self, story):
         answers = self.sql("""SELECT feedback,signature FROM invitations WHERE sid=?
@@ -314,6 +330,11 @@ class Bot:
             self.sql("DELETE FROM outbox WHERE kind='callback' AND due<?", now-15)
             self.sql("INSERT OR REPLACE INTO meta VALUES('cleaned',?)", now)
 
+    def delivered(self, item):
+        if item["kind"] == "invite":
+            self.sql("UPDATE stories SET extra_at=? WHERE id=? AND extra_at=0 AND state='open'",
+                     self.now() + 300, item["sid"])
+
     def flush(self, api, limit=80):
         """Retry temporary failures without blocking unrelated chats. Single consumer."""
         for _ in range(limit):
@@ -337,7 +358,7 @@ class Bot:
                     with self.db:
                         self.sql("DELETE FROM outbox WHERE id=?", item["id"])
                     continue
-                body["text"] = ui.invitation_text(invite, invite["signature"])
+                body["text"] = self.invitation_text(invite, invite["signature"])
             try:
                 api(item["method"], **body)
             except ApiError as exc:
@@ -360,9 +381,9 @@ class Bot:
                             self.sql("UPDATE invitations SET state='skipped' WHERE sid=? AND reader=? "
                                      "AND state='waiting'", item["sid"], item["uid"])
                             self.finish(item["sid"])
+                    if exc.code == 429:
+                        break
             else:
                 with self.db:
-                    if item["kind"] == "invite":
-                        self.sql("UPDATE stories SET extra_at=? WHERE id=? AND extra_at=0 AND state='open'",
-                                 self.now() + 300, item["sid"])
+                    self.delivered(item)
                     self.sql("DELETE FROM outbox WHERE id=?", item["id"])

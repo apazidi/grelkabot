@@ -3,7 +3,8 @@ from bot import Bot
 
 
 class Chat:
-    def __init__(self, path, **options):
+    def __init__(self, path, *, bot_class=Bot, **options):
+        self.bot_class = bot_class
         self.path = path
         self.opts = options
         self.time = 1800000000
@@ -14,7 +15,7 @@ class Chat:
     def restart(self):
         if hasattr(self, 'bot'):
             self.bot.close()
-        self.bot = Bot(self.path, now=lambda: self.time, **self.opts)
+        self.bot = self.bot_class(self.path, now=lambda: self.time, **self.opts)
 
     def api(self, method, **args):
         self.events.append((method, args))

@@ -83,7 +83,7 @@ def number(name, default, minimum, maximum):
     return int(raw)
 
 
-def open_bot(bot_id, *, prune_queue=True):
+def open_bot(bot_id, *, prune_queue=True, pilot=False):
     allowed = [x.strip() for x in os.getenv("ALLOWED_IDS", "").split(",") if x.strip()]
     if not all(x.isdecimal() and int(x) > 0 for x in allowed):
         raise ValueError("ALLOWED_IDS — числовые ID участников через запятую.")
@@ -94,7 +94,11 @@ def open_bot(bot_id, *, prune_queue=True):
                    retention_days=number("RETENTION_DAYS", 30, 1, 365))
     root = Path(os.getenv("GRELKA_DATA_DIR", Path(__file__).resolve().parent / "data")).expanduser()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    bot = Bot(root / f"{bot_id}.sqlite3", **options)
+    if pilot:
+        from pilot import Pilot
+        bot = Pilot(root / f"{bot_id}.pilot.sqlite3", allowed=options["allowed"])
+    else:
+        bot = Bot(root / f"{bot_id}.sqlite3", **options)
     try:
         if allowed:
             with bot.db:
